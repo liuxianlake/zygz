@@ -1,6 +1,9 @@
 # Muse AI 分流规则
-# 引用方式：RULE-SET,https://raw.githubusercontent.com/liuxianlake/zygz/main/rule/MuseAI.list,PROXY
-# 说明：订阅文件内不写策略，策略由引用处（RULE-SET 第二个参数）指定
+#
+# 引用方式（Loon 配置文件的 [Remote Rule] 段）：
+# https://raw.githubusercontent.com/liuxianlake/zygz/main/rule/MuseAI.list,policy=PROXY,tag=MuseAI,enabled=true
+#
+# 说明：订阅文件内不写策略，策略由引用处的 policy= 指定
 
 # ================= Muse AI 站点（含子域）=================
 DOMAIN-SUFFIX,muse.ai
