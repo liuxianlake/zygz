@@ -1,0 +1,15 @@
+# Muse AI 分流规则
+# 引用方式：RULE-SET,https://raw.githubusercontent.com/liuxianlake/zygz/main/rule/MuseAI.list,PROXY
+# 说明：订阅文件内不写策略，策略由引用处（RULE-SET 第二个参数）指定
+
+# ================= Muse AI 站点（含子域）=================
+DOMAIN-SUFFIX,muse.ai
+DOMAIN-SUFFIX,metaaivm.com
+DOMAIN-SUFFIX,metaaiusercontent.com
+DOMAIN-SUFFIX,ecto1usercontent.com
+
+# ================= Meta 账号与 API 端点 =================
+DOMAIN,hatch-api.meta.ai
+DOMAIN,auth.meta.com
+DOMAIN,accountscenter.meta.com
+DOMAIN,meta.graph.meta.com
