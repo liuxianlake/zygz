@@ -107,6 +107,20 @@
  *       实测：两次全新挑战均拿到 cap-token（2026-11-09）。
  * ⚠️ 这条路依赖 Cap 的脚本模板结构。哪天它再改，日志会报
  *    「人机验证载荷构造失败: 未找到 xxx」，届时需要重新对齐模板。
+ *
+ * ── 2026-12-13 修订（signal 自检成为硬闸门）──
+ * 现象：challenge 正常、PoW 正常，redeem 稳定 403
+ *       「Blocked by instrumentation (automated_browser_detected)」。
+ * 根因：Cap 在 2026-12-12（tiagozip/cap 7b9c8b5）把 detectAutomation 的
+ *       signals_bot 提升为 gating 检查（failed = gating && !passed）。
+ *       它要求 d.p.sg 存在，且 mathRandom / nodeProcess / automationMarkers /
+ *       frameWebdriver 四项齐全、自检未抛错（s=0）；我们此前自造的 d 里
+ *       没有 sg，于是被判「no signal result」——与 hp 脱落时的报错不同，
+ *       这次是「指纹字段齐全但自检数据缺失」。
+ * 对策：d.p.sg 补齐这 4 项（数值不参与比对，只校验存在性 + 无自动化标记）。
+ *       实测：本地复现同一 403，补齐后 detectAutomation 全闸门通过。
+ * ⚠️ 日后若又出现 automated_browser_detected，先看 detect.js 新加的 gating
+ *    项是否要求新的 d 字段（非 gating 的只会进 riskFlags，不影响放行）。
  */
 
 var COOKIE_KEY = "sb_forum_cookie";
@@ -777,7 +791,18 @@ function capBuildD(ua) {
         ua: u, platform: "iPhone", languages: "zh-CN", hc: 8,
         tz: "Asia/Shanghai", brands: null, brave: false, gl: "Apple GPU"
       },
-      tamper: null
+      tamper: null,
+      // signal 自检结果。2026-12-13 起这是**硬闸门**：缺 sg 时服务端
+      // detectAutomation 的 signals_bot 直接判「no signal result」失败，
+      // redeem 一律 403 automated_browser_detected。
+      // 服务端只要求 4 个必需项存在且自检未抛错（s=0）、mathRandom 不恒定、
+      // automationMarkers 不含自动化标记；不比对具体数值。
+      sg: {
+        mathRandom: { s: 0, v: [0.5731, 0.2958] },
+        nodeProcess: { s: 0, v: false },
+        automationMarkers: { s: 0, v: [] },
+        frameWebdriver: { s: 0, v: false }
+      }
     },
     vp: [390, 664],
     hp: {
