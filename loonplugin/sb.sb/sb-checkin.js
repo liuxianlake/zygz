@@ -156,10 +156,11 @@ var POST_RETRY_BUDGET = 150000;
 
 var arg = typeof $argument === "object" && $argument !== null ? $argument : {};
 
-function notify(subtitle, content) {
+function notify(subtitle, content, opts) {
   // 宽松判断：默认开启，仅当明确为 false 时才静默
   if (arg.notify !== false && arg.notify !== "false") {
-    $notification.post("烧饼论坛签到", subtitle, content);
+    if (opts) $notification.post("烧饼论坛签到", subtitle, content, opts);
+    else $notification.post("烧饼论坛签到", subtitle, content);
   }
 }
 
@@ -282,40 +283,73 @@ function resolveUrl(href, origin) {
 }
 
 /**
- * 从签到页里解析真正的提交地址。
+ * 从签到页里解析真正的提交表单：返回 { action, csrf } 或 null。
  * 2026-09-29 修复：签到页上「搜索表单」也带 _csrf 且排在前面，
  * 之前"第一个含 _csrf 的表单"会误选 /search/。
+ * 2026-12-17：
+ *  - 返回选中表单自己的 _csrf，不再取页面第一个匹配；
+ *  - 对 action 做同源校验：页面里若出现指向其它域名的提交地址直接跳过，
+ *    避免把 Cookie / _csrf 带到外域。
  * 现在的优先级：
  *   1) action 明确是签到路径（signin/checkin/daily）的表单
  *   2) 含 message 输入（签到留言框）的表单
- *   3) 都没有 → 返回 ""，由调用方回退到配置的 checkin_url
+ *   3) 都没有 → 返回 null，由调用方回退到配置的 checkin_url
  */
-function findSubmitAction(html, origin, pageUrl) {
+function findSubmitForm(html, origin, pageUrl) {
   var forms = String(html || "").match(/<form\b[^>]*>[\s\S]*?<\/form>/gi) || [];
-  var byMessage = "";
+  var byMessage = null;
+  var om = String(origin || "").match(/^https?:\/\/([^\/:]+)/i);
+  var originHost = om ? om[1].toLowerCase() : "";
+
+  function formCsrf(f) {
+    var cm = f.match(/name=["']_csrf["'][^>]*value=["']([^"']+)["']/i) ||
+             f.match(/value=["']([^"']+)["'][^>]*name=["']_csrf["']/i);
+    return cm ? cm[1] : "";
+  }
+  function sameOrigin(u) {
+    var m = String(u || "").match(/^https?:\/\/([^\/:]+)/i);
+    return !!(m && originHost && m[1].toLowerCase() === originHost);
+  }
+
   for (var i = 0; i < forms.length; i++) {
     var f = forms[i];
     if (!/name=["']_csrf["']/i.test(f)) continue;             // 必须含 _csrf
     var am = f.match(/action=["']([^"']*)["']/i);
     var action = am ? am[1] : "";
     if (/\/login\b/i.test(action)) continue;                   // 排除登录表单
-    if (/signin|checkin|daily/i.test(action)) {
-      return action ? resolveUrl(action, origin) : pageUrl;
+    var resolved = action ? resolveUrl(action, origin) : pageUrl;
+    if (action && !sameOrigin(resolved)) {                      // 拒绝跨域提交地址
+      console.log("sb-checkin: 跳过可疑表单（action 指向非本站域名）：" + resolved.slice(0, 100));
+      continue;
     }
-    if (!byMessage && /name=["']message["']/i.test(f)) {
-      byMessage = action ? resolveUrl(action, origin) : pageUrl;
-    }
+    var item = { action: resolved, csrf: formCsrf(f) };
+    if (/signin|checkin|daily/i.test(action)) return item;
+    if (!byMessage && /name=["']message["']/i.test(f)) byMessage = item;
   }
   return byMessage;
 }
 
-/** 从页面解析 Cap 验证端点 */
+/** Cap 端点白名单：只允许 capjs.net（及其子域）或与签到页同源 */
+function capEndpointAllowed(ep, origin) {
+  var m = String(ep || "").match(/^https:\/\/([^\/:]+)/i);
+  if (!m) return false;
+  var h = m[1].toLowerCase();
+  if (h === "capjs.net" || /\.capjs\.net$/i.test(h)) return true;
+  var om = String(origin || "").match(/^https?:\/\/([^\/:]+)/i);
+  return !!(om && om[1].toLowerCase() === h);
+}
+
+/** 从页面解析 Cap 验证端点（校验 host，避免把验证请求/载荷发往任意域名） */
 function findCapEndpoint(html, origin) {
   var m = String(html || "").match(/data-cap-api-endpoint=["']([^"']+)["']/i);
   if (!m) return "";
   var ep = m[1];
   if (!/^https?:\/\//i.test(ep)) ep = resolveUrl(ep, origin);
   if (ep.charAt(ep.length - 1) !== "/") ep += "/";
+  if (!capEndpointAllowed(ep, origin)) {
+    console.log("sb-checkin: 忽略可疑的 Cap 端点（不在白名单内）：" + ep.slice(0, 120));
+    return "";
+  }
   return ep;
 }
 
@@ -725,12 +759,35 @@ function capParseInstrScript(script) {
   return { id: id, vars: vars, body: body, seeds: seeds, salts: salts, folds: folds };
 }
 
+/**
+ * 静态白名单：探测脚本段来自浏览器端，只应是「纯算术 + 局部变量」。
+ * 拒绝任何能触达 Loon 全局对象（$xxx）或逃逸求值环境的构造，避免被污染的
+ * Cap 响应把执行权限带进 Loon 运行时（可读 $persistentStore 里的 Cookie）。
+ */
+var CAP_INSTR_MAX_LEN = 200000;
+var CAP_INSTR_BAD = /(?:\$[A-Za-z_]|\beval\b|\bFunction\b|\bconstructor\b|\bglobalThis\b|\bimport\b|\brequire\b|\bprocess\b|\bfetch\b|\bXMLHttpRequest\b|\bpostMessage\b|\bWebSocket\b|\bdocument\.cookie\b|\blocalStorage\b|\bsessionStorage\b|\bindexedDB\b|\b__proto__\b|\bprototype\b)/;
+function capInstrBodyAllowed(body) {
+  var s = String(body || "");
+  if (!s || s.length > CAP_INSTR_MAX_LEN) return "长度异常";
+  var m = s.match(CAP_INSTR_BAD);
+  if (m) return "出现不允许的标识：" + m[0];
+  return "";
+}
+
 /** 在 mock DOM 里跑 initVals + clientEqs，得到 4 个 dvKey 值 */
 function capBuildDvKey(body, ua) {
   var docMock = { createElement: function () { return capMockNode(); }, body: capMockNode() };
   var navMock = { userAgent: ua || DEFAULT_UA };
-  var fn = new Function("navigator", "document", "window", body);
-  var out = fn(navMock, docMock, {});
+  // 额外把 Loon 注入的全局对象也作为形参遮蔽成 undefined，纵深防御
+  var fn = new Function(
+    "navigator", "document", "window",
+    "$persistentStore", "$httpClient", "$notification", "$done", "$argument",
+    "$environment", "$loon", "$script", "$request", "$response", "$utils",
+    body
+  );
+  var out = fn(navMock, docMock, {},
+    undefined, undefined, undefined, undefined, undefined,
+    undefined, undefined, undefined, undefined, undefined, undefined);
   if (!out || typeof out !== "object") throw new Error("dvKey 为空");
   return out;
 }
@@ -833,6 +890,9 @@ function capBuildInstr(blob, ua) {
   var p = capParseInstrScript(script);
   if (p.error) return p;
   if (!p.id) return { error: "未找到挑战 nonce" };
+
+  var unsafe = capInstrBodyAllowed(p.body);
+  if (unsafe) return { error: "探测脚本未通过安全校验（" + unsafe + "）" };
 
   var dvKey;
   try {
@@ -958,8 +1018,9 @@ function capFetchToken(endpoint, ua, siteOrigin, cb) {
    * 发一次 cap 请求。遇到网络错误时从 startIdx 起轮换出口。
    * 回调给出 usedIdx：最后一个真正返回响应的出口下标，
    * 后续请求直接以它为起点，不再回到「已证明不通」的出口。
+   * noRetry=true 时禁止换出口重发同一请求（redeem 用：token 一次性，重发必 403）。
    */
-  function capPost(path, body, startIdx, done) {
+  function capPost(path, body, startIdx, done, noRetry) {
     var idx = startIdx % nodes.length;
     var tries = 0;
     function once() {
@@ -969,12 +1030,13 @@ function capFetchToken(endpoint, ua, siteOrigin, cb) {
         headers: capHeaders(),
         body: body,
         "auto-cookie": false,
+        insecure: false,
         timeout: CAP_TIMEOUT
       };
       if (node) opts.node = node;
       console.log("sb-checkin: [cap] POST " + path + "（出口：" + capNodeName(node) + "）");
       $httpClient.post(opts, function (err, resp, data) {
-        if (err && tries < nodes.length - 1) {
+        if (err && !noRetry && tries < nodes.length - 1) {
           tries++;
           idx = (idx + 1) % nodes.length;
           console.log("sb-checkin: [cap] " + path + " 失败（" + err + "），换出口重试");
@@ -1089,9 +1151,9 @@ function capFetchToken(endpoint, ua, siteOrigin, cb) {
 
         // 关键：redeem 是一次性消费请求。同一枚 token 重发必然失败
         // （服务端已标记 redeemed，哪怕上一次只是「客户端超时」）。
-        // 因此这里绝不原样重试，只能申请新挑战重来。
+        // 因此这里绝不原样重试（noRetry=true 也禁止 capPost 换出口重发），只能申请新挑战重来。
         return startFlow();
-      });
+      }, true);
     });
   }
 
@@ -1105,11 +1167,13 @@ function capFetchToken(endpoint, ua, siteOrigin, cb) {
 function main() {
   var cookie = $persistentStore.read(COOKIE_KEY);
   console.log("sb-checkin: 脚本已执行，Cookie " + (cookie ? "已存储 (" + cookie.length + " 字符)" : "未存储"));
+  var _om0 = String(arg.checkin_url || "https://sb.sb/signin/").match(/^https?:\/\/[^\/]+/);
+  var _origin0 = _om0 ? _om0[0] : "https://sb.sb";
   if (!cookie) {
     notify("🍪 未找到 Cookie", lines([
       "👉 请先用浏览器登录一次论坛",
       "🔐 插件会自动捕获并保存 Cookie"
-    ]));
+    ]), { openUrl: _origin0 + "/" });
     console.log("sb-checkin: 缺少 Cookie");
     $done();
     return;
@@ -1142,8 +1206,9 @@ function main() {
   }
 
   // 统一：显式管理 Cookie，禁用 Loon 内部 Cookie 罐的复用/覆盖
+  // insecure:false 显式校验证书（Loon 默认 true 会放行不受信任证书）
   function baseOptions(withUrl) {
-    return { url: withUrl, headers: headersFor(), "auto-cookie": false, timeout: 20000 };
+    return { url: withUrl, headers: headersFor(), "auto-cookie": false, insecure: false, timeout: 20000 };
   }
 
   /**
@@ -1210,12 +1275,12 @@ function main() {
             ]));
           }
           console.log("sb-checkin: JSON.html signin-result" + jcls + " | " + jtext);
-        } else if (okVal) {
-          clearCookieInvalid();
-          notify("✅ 签到成功", lines(signLines(jmsg || "HTTP " + code2)));
         } else if (/已签到/.test(jmsg)) {
           clearCookieInvalid();
           notify("☑️ 今日已签到", lines(signLines(jmsg).concat(["💤 无需重复签到"])));
+        } else if (okVal) {
+          clearCookieInvalid();
+          notify("✅ 签到成功", lines(signLines(jmsg || "HTTP " + code2)));
         } else if (/人机验证|captcha|cap-token|验证/i.test(jmsg)) {
           notify("🤖 人机验证未通过", lines([
             "💬 " + jmsg,
@@ -1230,7 +1295,7 @@ function main() {
             savedLine,
             "👉 请重新登录论坛一次",
             "🔐 插件会自动重新捕获 Cookie"
-          ]));
+          ]), { openUrl: origin + "/" });
         } else {
           notify("❌ 签到未成功", lines([
             "💬 " + (jmsg || "服务端未给原因"),
@@ -1299,7 +1364,8 @@ function main() {
             savedLine,
             "👉 " + (isLogin ? "请重新登录论坛一次" : "若反复出现，可能是接口变更"),
             "🏷️ 页面：" + (pageTitle(html2) || "无标题")
-          ])
+          ]),
+          isLogin ? { openUrl: origin + "/" } : undefined
         );
         console.log("sb-checkin: POST 失败判定 -> " + why);
         $done();
@@ -1382,7 +1448,7 @@ function main() {
         savedLine,
         "👉 请重新登录论坛一次",
         "🔐 插件会自动重新捕获 Cookie"
-      ]));
+      ]), { openUrl: origin + "/" });
       console.log("sb-checkin: GET 未授权 HTTP " + code);
       $done();
       return;
@@ -1396,7 +1462,7 @@ function main() {
         savedLine,
         "👉 请重新登录论坛一次",
         "🔐 插件会自动重新捕获 Cookie"
-      ]));
+      ]), { openUrl: origin + "/" });
       console.log("sb-checkin: 页面为登录页，判定未登录");
       $done();
       return;
@@ -1411,26 +1477,27 @@ function main() {
       return;
     }
 
+    // 解析真实提交表单（站点改版时自动跟随；同时取该表单自己的 _csrf + 校验同源）
+    var submitForm = findSubmitForm(html, origin, pageUrl);
+    var discovered = submitForm && submitForm.action ? submitForm.action : "";
+    var target = discovered || pageUrl;
+    console.log("sb-checkin: 签发表单提交地址 = " + (discovered || "(未找到签到表单，回退配置地址)") + " -> " + target);
+
     var csrfMatch = html.match(/name="_csrf"\s+value="([^"]+)"/);
-    if (!csrfMatch) {
+    var csrf = (submitForm && submitForm.csrf) || (csrfMatch ? csrfMatch[1] : "");
+    if (!csrf) {
       markCookieInvalid("GET 页面无 _csrf");
       notify("🧩 无法获取 CSRF Token", lines([
         "📍 " + pageUrl,
         "⚠️ 签到页未包含 _csrf，Cookie 可能已失效",
         savedLine,
         "👉 请重新登录论坛一次"
-      ]));
+      ]), { openUrl: origin + "/" });
       console.log("sb-checkin: 未找到 _csrf，HTTP " + code);
       $done();
       return;
     }
-    var csrf = csrfMatch[1];
     console.log("sb-checkin: 已获取 _csrf (" + csrf.length + " chars)");
-
-    // 解析真实提交地址（站点改版时自动跟随）
-    var discovered = findSubmitAction(html, origin, pageUrl);
-    var target = discovered || pageUrl;
-    console.log("sb-checkin: 签发表单提交地址 = " + (discovered || "(未找到签到表单，回退配置地址)") + " -> " + target);
 
     // GET 模式（仅测试用）
     if (method !== "POST") {
@@ -1507,4 +1574,13 @@ function main() {
   fetchCheckinPage(url, true);
 }
 
-main();
+try {
+  main();
+} catch (e) {
+  console.log("sb-checkin: 顶层异常 " + (e && e.stack ? e.stack : e));
+  notify("💥 执行异常", lines([
+    "⚠️ " + friendlyError(e && e.message ? e.message : e),
+    "👉 可稍后再跑一次「手动签到」"
+  ]));
+  $done();
+}

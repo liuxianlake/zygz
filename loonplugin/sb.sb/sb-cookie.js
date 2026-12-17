@@ -21,7 +21,7 @@
  *   sb_forum_ua              捕获时的 User-Agent
  *   sb_forum_cookie_ts       捕获时间戳
  *   sb_forum_cookie_host     捕获来源主机（诊断用）
- *   sb_forum_cookie_tried    最近一次被校验的候选值（去重，避免重复校验/打扰）
+ *   sb_forum_cookie_tried    最近一次被校验的候选 Cookie 指纹（去重，不存明文）
  *   sb_forum_cookie_tryts    最近一次校验时间
  *   sb_forum_cookie_invalid  由签到脚本写入 "1" 表示现存 Cookie 已失效 → 允许重新捕获
  *
@@ -82,6 +82,25 @@ function lines(arr) {
 
 function notify(subtitle, content) {
   $notification.post(NOTIFY_TITLE, subtitle, content || "");
+}
+
+/** 候选 Cookie 的轻量指纹：避免把明文 Cookie 二次落盘到 TRIED_KEY */
+function cookieTagOf(c) {
+  var s = String(c || "");
+  var h = 5381;
+  for (var i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+  return "h:" + s.length + ":" + h.toString(16);
+}
+
+function friendlyError(e) {
+  var s = String(e || "").trim();
+  if (!s) return "未知错误";
+  if (/timeout|timed out|超时/i.test(s)) return "连接超时";
+  if (/offline|not connected|无网络|网络/i.test(s)) return "本机网络不通";
+  if (/hostname|could not be found|dns|resolve|解析/i.test(s)) return "域名解析失败";
+  if (/refused|reset|closed|interrupted/i.test(s)) return "连接被中断";
+  if (/cancel/i.test(s)) return "请求被取消";
+  return s.replace(/^Error:\s*/i, "");
 }
 
 /** Cookie 中是否包含会话键（用精确的 name= 匹配，避免子串误判） */
@@ -182,9 +201,10 @@ function main() {
   }
 
   var now = Date.now();
+  var cookieTag = cookieTagOf(cookie);
   var tried = String($persistentStore.read(TRIED_KEY) || "");
   var tryts = parseInt($persistentStore.read(TRYTS_KEY) || "0", 10) || 0;
-  var isFirstTry = tried !== cookie; // 是否首次见到这个候选值（用于决定要不要弹通知）
+  var isFirstTry = tried !== cookieTag; // 是否首次见到这个候选值（用于决定要不要弹通知）
   if (!isFirstTry && now - tryts < RETRY_WINDOW) {
     console.log("sb-cookie: 该候选 Cookie 刚校验过，暂时跳过");
     return finish();
@@ -196,8 +216,8 @@ function main() {
 
   console.log("sb-cookie: 开始校验候选 Cookie（来源 " + host + "，长度 " + cookie.length + "，模式 " + mode + "）");
 
-  // 先记录，避免同一候选值被反复校验
-  $persistentStore.write(cookie, TRIED_KEY);
+  // 先记录候选指纹，避免同一候选值被反复校验（只存指纹，不二次存明文 Cookie）
+  $persistentStore.write(cookieTag, TRIED_KEY);
   $persistentStore.write(String(now), TRYTS_KEY);
 
   $httpClient.get(
@@ -212,12 +232,20 @@ function main() {
         "X-SB-Internal": "1"
       },
       "auto-cookie": false,
-      timeout: 10000
+      insecure: false,
+      timeout: 8000
     },
     function (err, resp, data) {
       if (err) {
-        console.log("sb-cookie: 校验请求失败（" + err + "），无法判定，暂存候选 Cookie");
-        commit(cookie, ua, host, "⚠️ Cookie 已保存（未能校验）");
+        // 无法确认登录态时不写入，避免把游客 Cookie 覆盖进已存的好 Cookie
+        console.log("sb-cookie: 校验请求失败（" + err + "），本轮不保存，保留原有 Cookie");
+        if (isFirstTry) {
+          notify("⚠️ 暂未保存 Cookie（校验失败）", lines([
+            "⚠️ " + friendlyError(err),
+            "🔐 已保留原有 Cookie",
+            "👉 下次浏览论坛时会自动再试"
+          ]));
+        }
         return finish();
       }
 
@@ -225,8 +253,15 @@ function main() {
       var code = resp && resp.status ? Number(resp.status) : 0;
 
       if (looksRegionBlocked(html)) {
-        console.log("sb-cookie: 校验命中地区限制（HTTP " + code + "），无法判定，暂存候选 Cookie");
-        commit(cookie, ua, host, "⚠️ Cookie 已保存（校验时命中地区限制）");
+        // 地区封锁时同样无法判定，不写入
+        console.log("sb-cookie: 校验命中地区限制（HTTP " + code + "），本轮不保存，保留原有 Cookie");
+        if (isFirstTry) {
+          notify("⚠️ 暂未保存 Cookie（地区限制）", lines([
+            "⚠️ 校验时命中地区限制",
+            "🔐 已保留原有 Cookie",
+            "👉 请确认访问论坛走了代理出口"
+          ]));
+        }
         return finish();
       }
 

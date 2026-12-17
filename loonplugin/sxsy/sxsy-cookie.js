@@ -81,19 +81,33 @@
     console.log("sxsy-cookie: 检测到 " + authKey + "=deleted（已退出登录），保留旧 Cookie 不覆盖");
     return finish();
   }
+  // 空值同样不覆盖（例如游客态或 Cookie 被清空）
+  if (!String(valueOf(authKey)).trim()) {
+    console.log("sxsy-cookie: " + authKey + " 为空，保留旧 Cookie 不覆盖");
+    return finish();
+  }
+
+  // 从 URL 提取域名，供签到脚本择优；并校验为白名单内的论坛域名
+  var hostMatch = String(req.url || "").match(/^https?:\/\/([^\/:?#]+)/i);
+  // www. 归一化，避免签到脚本把 www 当成独立域名
+  var host = hostMatch ? hostMatch[1].toLowerCase().replace(/^www\./, "") : "";
+  var ALLOWED_HOST_RE = /^(?:[\w-]+\.)*(?:sxsy|sxyx)[\w-]*\.(?:com|org|net|pw|cc|top|xyz)$/i;
+  if (!host || !ALLOWED_HOST_RE.test(host)) {
+    console.log("sxsy-cookie: 域名不在白名单内，跳过：" + host);
+    return finish();
+  }
+  var oldHost = $persistentStore.read(HOST_KEY) || "";
 
   // ---------------- 保存 ----------------
   var old = $persistentStore.read(COOKIE_KEY);
   if (old === cookie) {
-    // Cookie 未变化，静默跳过，避免频繁通知
+    // Cookie 未变化：不通知，但域名变了要把捕获域名更新掉（否则签到脚本仍用旧域名择优）
+    if (host && host !== oldHost) {
+      $persistentStore.write(host, HOST_KEY);
+      console.log("sxsy-cookie: Cookie 未变化，更新捕获域名 " + oldHost + " -> " + host);
+    }
     return finish();
   }
-
-  // 从 URL 提取域名，供签到脚本择优
-  var hostMatch = String(req.url || "").match(/^https?:\/\/([^\/:?#]+)/i);
-  // www. 归一化，避免签到脚本把 www 当成独立域名
-  var host = hostMatch ? hostMatch[1].toLowerCase().replace(/^www\./, "") : "";
-  var oldHost = $persistentStore.read(HOST_KEY) || "";
 
   var ok = $persistentStore.write(cookie, COOKIE_KEY);
   if (!ok) {

@@ -9,7 +9,8 @@
  * 就写「今日已完成」标记，后续时点读到标记直接退出、连请求都不发。
  *
  * 判断"今天"以服务端为准：接口返回 data.checkin_dates，
- * checkin_dates[0] 即服务端最近签到日期。只有它等于本地今天才标记，
+ * checkin_dates[0] 即服务端最近签到日期。只有它等于本地今天才标记；
+ * 仅当接口没有返回 checkin_dates 字段时才退而采信 today_checked_in，
  * 避免服务端换天时间与本地不一致时误判漏签。
  *
  * 通知格式（两行）：
@@ -30,6 +31,8 @@
   var HOST_KEY = "wb_token_host";
   var FAIL_KEY = "wb_fail_notify_date";
   var SIGNED_KEY = "wb_signed_date";
+  // 严格的网关白名单：只有这些域（及其子域）才允许收到 Bearer token
+  var ALLOWED_HOST_RE = /^(?:[\w-]+\.)*(?:workbuddy\.(?:cn|ai)|codebuddy\.(?:cn|ai)|copilot\.tencent\.com)$/i;
 
   var STATUS_PATH = "/v2/billing/meter/checkin-activity-status";
   var CHECKIN_PATH = "/v2/billing/meter/daily-checkin";
@@ -83,7 +86,7 @@
     var headers = { "Content-Type": "application/json" };
     if (token) headers["Authorization"] = "Bearer " + token;
     if (uid) headers["X-User-Id"] = uid;
-    $httpClient.post({ url: url, headers: headers, body: "{}" }, function (err, resp, data) {
+    $httpClient.post({ url: url, headers: headers, body: "{}", "auto-cookie": false, insecure: false, timeout: 10000 }, function (err, resp, data) {
       if (err) {
         console.log("[WB-CK] 网络错误: " + err + " " + url);
         return cb(err, 0, null);
@@ -116,7 +119,7 @@
   var savedHost = String($persistentStore.read(HOST_KEY) || "").trim();
 
   var hosts = [];
-  if (savedHost) hosts.push(savedHost);
+  if (savedHost && ALLOWED_HOST_RE.test(savedHost)) hosts.push(savedHost);
   ["copilot.tencent.com", "www.workbuddy.cn"].forEach(function (h) {
     if (hosts.indexOf(h) < 0) hosts.push(h);
   });
@@ -173,15 +176,7 @@
         var streak2 = num(d2.streak_days);
         if (streak2 === null) streak2 = streak;
 
-        if (status2 === 200 && (num(d2.credit) !== null || body2.code === 0)) {
-          $persistentStore.write(today, SIGNED_KEY);
-          var credit = num(d2.credit);
-          if (credit === null) credit = todayCredit;
-          notify(
-            "✅ 签到成功",
-            "📊 +" + (credit !== null ? credit : "?") + " 积分 · 连签 " + (streak2 !== null ? streak2 : "?") + " 天"
-          );
-        } else if (body2.code === ALREADY_CODE) {
+        if (body2.code === ALREADY_CODE) {
           $persistentStore.write(today, SIGNED_KEY);
           if (NOTIFY_SIGNED) {
             notify(
@@ -191,6 +186,14 @@
           } else {
             console.log("[WB-CK] 服务端判定已签到，已标记");
           }
+        } else if (status2 === 200 && (num(d2.credit) !== null || body2.code === 0)) {
+          $persistentStore.write(today, SIGNED_KEY);
+          var credit = num(d2.credit);
+          if (credit === null) credit = todayCredit;
+          notify(
+            "✅ 签到成功",
+            "📊 +" + (credit !== null ? credit : "?") + " 积分 · 连签 " + (streak2 !== null ? streak2 : "?") + " 天"
+          );
         } else {
           notifyFail("⚠️ 签到未成功",
             "📡 HTTP " + status2 + " · " + String(body2.msg || body2.error || ""));

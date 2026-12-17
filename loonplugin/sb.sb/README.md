@@ -1,91 +1,65 @@
 # sb.sb 论坛自动签到（Loon 插件）
 
-Loon 远程插件：浏览论坛时自动捕获 Cookie，定时自动签到，结果推送到系统通知。
+Loon 远程插件：浏览论坛时按需捕获 Cookie，定时自动完成 Cap 人机验证并签到，结果推送到系统通知。
 
 ## 文件结构
 
 ```
-sb-checkin/
+loonplugin/sb.sb/
 ├── sb-checkin.plugin   # 插件主文件（远程安装入口）
-├── sb-cookie.js       # Cookie 捕获脚本（request 阶段触发）
-└── sb-checkin.js       # 签到脚本（cron 定时 / 手动触发）
+├── sb-checkin.js       # 签到脚本（cron 定时 / 手动触发，含 Cap 人机验证）
+├── sb-cookie.js        # Cookie 捕获脚本（request 阶段触发）
+├── icon.png            # 插件图标
+└── README.md
 ```
 
-## 一、部署到 GitHub
+## 安装
 
-本插件已在仓库 `liuxianlake/zygz` 中，目录为 `loonplugin/sb.sb/`：
-
-```
-zygz/
-└── loonplugin/
-    └── sb.sb/
-        ├── sb-checkin.plugin   # 插件主文件（远程安装入口）
-        ├── sb-cookie.js       # Cookie 捕获脚本
-        ├── sb-checkin.js       # 签到脚本
-        └── README.md
-```
-
-把本目录的 4 个文件推送到该目录即可。
-
-> ⚠️ **重要**：`[Script]` 里的脚本地址必须是**完整 URL**（含 `loonplugin/sb.sb/` 路径层级）。
-> 相对路径在远程插件中不解析，会导致「脚本无输出、日志无记录」——脚本根本没被加载。
-
-### 安装链接（二选一）
+Loon →「配置」→「插件」→ 右上角「+」→ 从链接安装，粘贴：
 
 - 官方 Raw：`https://raw.githubusercontent.com/liuxianlake/zygz/main/loonplugin/sb.sb/sb-checkin.plugin`
-- jsDelivr 镜像（国内更快）：`https://cdn.jsdelivr.net/gh/liuxianlake/zygz@main/loonplugin/sb.sb/sb-checkin.plugin`
+- jsDelivr 镜像：`https://cdn.jsdelivr.net/gh/liuxianlake/zygz@main/loonplugin/sb.sb/sb-checkin.plugin`
 
-## 二、首次配置（获取 Cookie）
+需要 Loon ≥ 3.5.1(983)，仅 iOS / iPadOS。HTTPS 读请求头需要安装并信任 Loon 的 MitM CA（插件的 `[Mitm] hostname` 已含 `sb.sb` / `*.sb.sb` / `linux.sb` / `*.linux.sb`）。
 
-### 1. 安装并信任 MitM 证书（一次性，已做过可跳过）
+## 首次使用
 
-1. Loon →「配置」→「MITM」→「证书管理」→ 生成新的 CA 证书 → 安装
-2. iOS 系统设置 →「通用」→「VPN 与设备管理」→ 安装 Loon 的描述文件
-3. iOS 系统设置 →「通用」→「关于本机」→「证书信任设置」→ 打开 Loon CA 的完全信任开关
+1. 确保 Loon 已开启、能访问论坛（**论坛屏蔽大陆 IP**，请确保 `sb.sb` / `linux.sb` 走代理出口）。
+2. 用 Safari 打开论坛并登录：没有 Cookie 时，浏览请求会触发 `sb-cookie.js` 校验登录态并保存，通知「✅ Cookie 已捕获并通过登录校验」即完成。
+3. 到「工具」→「脚本」里手动运行「sb论坛手动签到」测试一次，成功后等 cron 自动跑。
 
-> 插件的 `[Mitm] hostname` 会自动合并论坛域名，无需手动填写。
-> 没有这一步，HTTPS 请求无法解密，脚本读不到 Cookie 请求头。
+## 签到流程（已按实测实现，一般无需配置）
 
-### 2. 安装插件
+1. **GET** 签到页（默认 `https://sb.sb/signin/`，返回 404 时自动改试 `/checkin/`）
+2. 解析页面表单取 `_csrf` 与真正的提交地址（两轮筛选：优先 `signin/checkin/daily` 的 action，其次含留言框的表单；要求同源，防跨域提交）
+3. 页面含 Cap 人机验证组件时：解析 `data-cap-api-endpoint`（只允许 `capjs.net` 子域或与站点同源）→ `challenge` → 本地复现探测载荷 + PoW → `redeem` 换 `cap-token`（token 一次性，失败只能重新申请挑战）
+4. **POST** 提交（form-urlencoded：`_csrf` / `message` / `cap-token`，必须带 `X-Requested-With: XMLHttpRequest`，否则会被拒成 404/403）
+5. 解析结果（JSON 优先、HTML 兜底）：成功 / 已签到 / Cookie 失效 / 地区限制 / 验证未通过 分别通知
 
-Loon →「配置」→「插件」→ 右上角「+」→ 从链接安装 → 粘贴上面的安装链接。
+## 参数说明
 
-### 3. 捕获 Cookie
+| 参数 | 默认 | 说明 |
+| --- | --- | --- |
+| 签到接口地址 `checkin_url` | `https://sb.sb/signin/` | 签到页地址，一般无需修改 |
+| 请求方式 `checkin_method` | `POST` | `GET` 仅测试页是否可访问 |
+| 签到留言 `signin_message` | 空 | 签到时附带的一句话留言，可留空 |
+| 成功关键字 `success_keyword` | 空 | 备用判定，脚本已自动识别结果，一般留空 |
+| Cap 验证出口 `cap_node` | 空 | 建议留空，用你的分流规则把 `capjs.net` 交给代理论坛的策略组；若要填必须是真实存在的策略组/节点名（多个用逗号分隔），留意日志里的 `can not find policy` |
+| Cookie 捕获策略 `capture_mode` | `auto` | `auto`：仅在无 Cookie 或签到提示失效后才捕获（推荐）；`always`：每次浏览都校验并更新 |
+| 定时时间 `cron_expr` | `30 8 * * *` | 默认每天 8:30（论坛每日北京时间 8:00 重置，勿早于 8 点） |
+| 签到通知 `notify` | 开 | 是否推送签到结果通知 |
 
-1. 确保 Loon 已开启、你的网络环境能访问论坛（**论坛屏蔽大陆 IP**，代理由你自己的分流规则或其他代理软件负责）
-2. 用 Safari 打开 `https://sb.sb` 并**登录**
-3. 看到通知「✅ Cookie 捕获成功」即完成
-4. 以后 Cookie 过期时，重新登录一次论坛即可自动更新（Cookie 变化时会重新通知）
+## 存储键（`$persistentStore`，仅本机）
 
-## 三、签到接口（已通过抓包确认，无需手动配置）
+- `sb_forum_cookie` / `sb_forum_ua` / `sb_forum_cookie_ts`
+- `sb_forum_cookie_host` / `sb_forum_cookie_tried`（候选 Cookie 指纹）/ `sb_forum_cookie_tryts`
+- `sb_forum_cookie_invalid`（签到脚本发现失效时置 `1`，下次浏览触发重新捕获）
+- `sb_cap_route`（上次打通的 Cap 验证出口）
 
-2026-09-23 抓包确认的签到流程，脚本已自动实现：
+## 排障
 
-1. **GET** `https://sb.sb/signin/` —— 从页面 HTML 提取 CSRF token（`<input name="_csrf" value="...">`）
-2. **POST** `https://sb.sb/signin/`，请求体为表单：`_csrf=<token>&message=<签到留言>`
-3. 响应页面中的 `<div class="signin-result ...">` 块即为结果：
-   - `signin-result success` → 签到成功，通知里会带上「连续签到第 X 天，基础 X 饼共 X 饼」
-   - 页面出现「今日已签到」→ 跳过，不发重复请求
-
-参数里只需按需调整：**签到留言**（可留空）、**定时时间**、**签到通知**。
-
-配置好后到「工具」→「脚本」里手动运行「sb论坛手动签到」测试一次，成功后就等 cron 自动跑。
-
-> 如果通知提示「无法获取 CSRF Token」，说明 Cookie 已失效：重新登录一次论坛即可自动更新。
-
-## 四、参数说明
-
-| 参数 | 说明 |
-| --- | --- |
-| 签到接口地址 | 签到页地址，已预填 `https://sb.sb/signin/`，一般无需修改 |
-| 请求方式 | 默认 POST，已确认；GET 仅测试用 |
-| 签到留言 | 签到附带的一句话留言，显示在今日签到板，可留空 |
-| 成功关键字 | 备用判定，脚本已自动识别结果，一般留空 |
-| 定时时间 | Cron 表达式（分 时 日 月 周），默认每天 8:30（论坛每日 8:00 北京时间重置，勿早于 8 点） |
-| 签到通知 | 签到结果推送到系统通知 |
-
-## 注意事项
-
-- 需要 Loon ≥ 3.5.1 (983)（新版 Script 语法）
-- 签到请求由 Loon 发出，走不走代理取决于你自己的分流配置；论坛屏蔽大陆 IP，请确保相应域名有代理出口
-- Cookie 通过 `$persistentStore` 保存在本机 Loon 持久化存储（键：`sb_forum_cookie` / `sb_forum_ua`），不会上传到任何地方
+- **通知「🔑 Cookie 已失效」**：点通知去论坛重新登录一次，插件会自动重新捕获。
+- **通知「🚫 地区限制」**：当前出口被封锁，检查分流规则。
+- **通知「🤖 人机验证未通过/失败」**：多为 Cap 改版或 `capjs.net` 不通；先确认分流里 `capjs.net` 走代理，仍失败请带日志反馈。
+- 签到超时设为 300 秒是正常的：Cap 工作量证明在手机上要跑十几到几十秒。
+- 日志全空 = 脚本没被加载（检查插件版本与脚本 URL 是否可访问）。

@@ -21,10 +21,11 @@
 (function () {
   var TOKEN_KEY = "wb_access_token";
   var UID_KEY = "wb_user_id";
-  var HOST_KEY = "wb_host";
   var TS_KEY = "wb_token_ts";
   var SEEN_KEY = "wb_probe_seen";
   var TOKEN_HOST_KEY = "wb_token_host";
+  // 严格后缀匹配：仅 workbuddy.cn/.ai、codebuddy.cn/.ai 及其子域，以及 copilot.tencent.com
+  var ALLOWED_HOST_RE = /^(?:[\w-]+\.)*(?:workbuddy\.(?:cn|ai)|codebuddy\.(?:cn|ai)|copilot\.tencent\.com)$/i;
 
   // 通知标题固定站点名，与同插件内的签到脚本保持一致
   var NOTIFY_TITLE = "WorkBuddy 签到";
@@ -54,9 +55,8 @@
   }
 
   var host = getHost(url);
-  // 双保险：插件侧正则已筛过一遍，这里再确认域名。
-  // 手机 App 走 copilot.tencent.com，PC 与 H5 走 workbuddy/codebuddy，三套都覆盖。
-  if (!/workbuddy|codebuddy|copilot\.tencent/i.test(host)) {
+  // 双保险：插件侧正则已筛过一遍，这里再按白名单校验域名（拒绝 evilworkbuddy.com 这类子串混淆）
+  if (!ALLOWED_HOST_RE.test(host)) {
     return finish();
   }
 
@@ -68,9 +68,6 @@
 
   var token = String(auth || "").replace(/^\s*Bearer\s+/i, "").trim();
   var uidStr = String(uid || "").trim();
-
-  console.log("[WB] " + (req.method || "GET") + " " + host +
-    " authLen=" + token.length + " uidLen=" + uidStr.length);
 
   // 探针自检：第一次命中任意请求就通知一次，用来确认规则与 MitM 是否真生效。
   // 即使这条请求没带 token，也说明脚本确实跑起来了（避免"没通知=没工作"的误判）。
@@ -88,8 +85,17 @@
     return finish();
   }
 
-  var oldToken = $persistentStore.read(TOKEN_KEY) || "";
-  var oldUid = $persistentStore.read(UID_KEY) || "";
+  var oldToken = String($persistentStore.read(TOKEN_KEY) || "");
+  var oldUid = String($persistentStore.read(UID_KEY) || "");
+  var oldHost = String($persistentStore.read(TOKEN_HOST_KEY) || "");
+
+  // 登录态未变化：不写存储、不刷日志
+  if (oldToken === token && oldHost === host && (!uidStr || oldUid === uidStr)) {
+    return finish();
+  }
+
+  console.log("[WB] " + (req.method || "GET") + " " + host +
+    " authLen=" + token.length + " uidLen=" + uidStr.length);
 
   var ok = $persistentStore.write(token, TOKEN_KEY);
   if (!ok) {
@@ -100,7 +106,6 @@
 
   if (uidStr) $persistentStore.write(uidStr, UID_KEY);
   if (host) {
-    $persistentStore.write(host, HOST_KEY);
     // 记录令牌来源网关：签到脚本据此选 www.workbuddy.cn 还是 copilot.tencent.com
     $persistentStore.write(host, TOKEN_HOST_KEY);
   }

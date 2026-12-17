@@ -2,46 +2,17 @@
  * @name sxsy 自动签到（OCR 版）
  * @description sxsy 论坛自动签到：抓验证码图片 → 发给自己 VPS 上的 ddddocr 识别 → 自动提交；失败则推可点击通知兜底
  *
- * ================== 2026-11-22 v6：通知样式美化 ==================
+ * 流程：域名择优 → 首页/签到页取 formhash → 判断「今日已签到」→ 抓验证码图 → OCR → 提交
+ *       （同一张图依次试 原样 / 大写 / 小写，失败换图，最多 ocr_retry 张）。
+ * 站点接口：POST https://<host>/plugin.php?id=<sign_plugin>:ajax
+ *           form: op=signin & formhash=<8位> & seccode=<4位验证码>
+ *           成功 {"code":0,"msg":"签到成功","data":{streak,total,today_credit,...}}
+ *           失败 {"code":11,"msg":"验证码错误，请重新输入"}
+ * OCR 网关：iPhone → Caddy :8443（HTTPS + X-OCR-Token）→ ddddocr /ocr（自签证书，故该请求显式 insecure:true，
+ *           其余对论坛的请求一律 insecure:false 显式校验证书）。
+ * 通知：title 固定「sxsy签到」，subtitle = 状态图标 + 结论，正文一行一字段。
  *
- * 标题固定「sxsy签到」，一眼识别来源；副标题用状态图标开头（✅ 成功 / ☑️ 已签 / ❌ 失败 / 🔑 失效…），
- * 正文每条信息一行、行首带字段图标（📅 连续·累计合并成一行 / 💰 积分 / 🔍 OCR / 🔁 次数 / 👉 操作建议），
- * 由 lines() 统一 \n 拼接并过滤空行，daysLine() 负责天数合并（缺一项自动降级成单段）。
- *
- * ================== 2026-11-04 v5：OCR 自动签到 ==================
- *
- * 【背景】站点 11 月改版，签到插件从 k_misign 换成自研的 sx_signin，接口：
- *     POST https://<host>/plugin.php?id=sx_signin:ajax
- *     form: op=signin & formhash=<8位> & seccode=<4位图片验证码>
- *     成功: {"code":0,"msg":"签到成功","data":{"signed":1,"streak":67,"total":104,"today_credit":2,...}}
- *     失败: {"code":11,"msg":"验证码错误，请重新输入"}
- *   实测不传/空/假 seccode 一律 code:11 → 强校验，绕不过去，只能真识别。
- *
- * 【为什么能 OCR】Loon Script API 支持二进制：
- *   - 请求加 "binary-mode": true → 响应体是 Uint8Array（真字节，不经过字符串）
- *   - insecure 默认 true → VPS 用自签证书也能连，不用域名不用备案
- *
- * 【VPS 侧】（见工作区 vps-ocr/）
- *   iPhone → Caddy :8443（HTTPS + X-OCR-Token 校验）→ 127.0.0.1:8001 ddddocr
- *   ddddocr 官方 API 收 JSON：{"image":"<base64>"}，返回 {"result":"vtxv","processing_time":0.08}
- *   Loon 没有 $utils.base64Encode，所以本脚本自带一个 bytesToBase64()。
- *
- * 【流程】
- *   1. 域名择优 → 首页取 formhash
- *   2. 打开签到页 → 判断「今日已签到 / 未签到」，同时抓出验证码图片地址
- *   3. 未签到且配了 OCR：取图(Uint8Array) → Base64 → POST 给 VPS → 拿到 4 位码 → 提交
- *      **同一张图依次试「原样 / 全大写 / 全小写」**：站点疑似区分大小写，而 OCR 习惯输出小写；
- *      全部失败才换一张新图，最多 ocr_retry 张、总提交次数上限 2×ocr_retry
- *   4. 已签到 → 静默；OCR 没配/全失败 → 推可点击通知（openUrl 直达签到页）+ **附图**（mediaUrl 显示验证码原图），
- *      方便一眼看出 OCR 是读错了还是大小写不匹配
- *
- * 【Loon 参数】ocr_url（如 https://你的VPS地址:8443/ocr）、ocr_token、ocr_retry
- *
- * ================== 历史 ==================
- * 2026-11-04 v4 提醒版：强校验验证码，改半自动
- * 2026-10-30 域名变更修复（sxsy45.com → sxsy33.com）：域名择优 + 记录捕获域名
- * 2026-10-18 修复 Request timeout：显式 timeout + 3 次重试 + auto-cookie=false
- * 2026-09-27 新语法版：站点域名改参数、Cookie 键 sxsy_cookie
+ * Loon 参数：site_host、sign_plugin、ocr_url、ocr_token、ocr_retry、req_timeout、notify_when_signed
  */
 
 var COOKIE_KEY = "sxsy_cookie";
@@ -77,9 +48,20 @@ function normalizeHost(s) {
     .toLowerCase();
 }
 
+// 域名白名单：与插件捕获规则保持一致，拒绝任何形似而非论坛的域名（如 sxsy33.com.evil.com）
+var ALLOWED_HOST_RE = /^(?:[\w-]+\.)*(?:sxsy|sxyx)[\w-]*\.(?:com|org|net|pw|cc|top|xyz)$/i;
+function isAllowedHost(h) {
+  return ALLOWED_HOST_RE.test(String(h || ""));
+}
+function hostOf(u) {
+  var m = String(u || "").match(/^https?:\/\/([^\/:?#]+)/i);
+  return m ? m[1].toLowerCase() : "";
+}
+
 var configuredHosts = String(arg.site_host || "")
-  .split(/[,，\s]+/).map(normalizeHost).filter(Boolean);
+  .split(/[,，\s]+/).map(normalizeHost).filter(function (h) { return h && isAllowedHost(h); });
 var capturedHost = normalizeHost($persistentStore.read(HOST_KEY));
+if (capturedHost && !isAllowedHost(capturedHost)) capturedHost = "";
 var hosts = [];
 configuredHosts.concat(capturedHost ? [capturedHost] : []).forEach(function (h) {
   if (h && hosts.indexOf(h) < 0) hosts.push(h);
@@ -233,7 +215,7 @@ function rawGet(url, extraCookie, timeout, referer) {
     if (extraCookie) headers["Cookie"] = cookieHeader(extraCookie);
     var started = Date.now();
     $httpClient.get(
-      { url: url, headers: headers, timeout: timeout || REQ_TIMEOUT, "auto-redirect": true, "auto-cookie": false },
+      { url: url, headers: headers, timeout: timeout || REQ_TIMEOUT, "auto-redirect": true, "auto-cookie": false, insecure: false },
       function (error, response, body) {
         var cost = Date.now() - started;
         if (error) {
@@ -255,6 +237,12 @@ function getBytes(url, referer) {
   return new Promise(function (resolve) {
     var headers = baseHeaders(url, { "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8" });
     if (referer) headers["Referer"] = referer;
+    // 仅对与签到页同源的图片地址携带 Cookie；第三方域的图片不带论坛 Cookie
+    var refHost = hostOf(referer);
+    if (refHost && hostOf(url) !== refHost) {
+      delete headers["Cookie"];
+      console.log("sxsy-checkin: 图片域名与站点不同源，本次请求不带 Cookie：" + hostOf(url));
+    }
     $httpClient.get(
       {
         url: url,
@@ -262,7 +250,8 @@ function getBytes(url, referer) {
         timeout: REQ_TIMEOUT,
         "auto-redirect": true,
         "auto-cookie": false,
-        "binary-mode": true
+        "binary-mode": true,
+        insecure: false
       },
       function (error, response, data) {
         if (error) {
@@ -283,20 +272,26 @@ function getBytes(url, referer) {
   });
 }
 
+function maskForm(b) {
+  return String(b || "")
+    .replace(/formhash=[^&]*/gi, "formhash=***")
+    .replace(/seccode=[^&]*/gi, "seccode=***");
+}
+
 function rawPost(url, formBody, referer) {
   return new Promise(function (resolve) {
     var headers = baseHeaders(url, { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8" });
     if (referer) headers["Referer"] = referer;
     $httpClient.post(
-      { url: url, headers: headers, body: formBody, timeout: REQ_TIMEOUT, "auto-redirect": true, "auto-cookie": false },
+      { url: url, headers: headers, body: formBody, timeout: REQ_TIMEOUT, "auto-redirect": true, "auto-cookie": false, insecure: false },
       function (error, response, body) {
         if (error) {
-          console.log("sxsy-checkin: POST 失败 " + error + " | " + formBody);
+          console.log("sxsy-checkin: POST 失败 " + error + " | " + maskForm(formBody));
           return resolve({ ok: false, error: String(error) });
         }
         var hs = (response && response.headers) || {};
         mergeSetCookie(hs);
-        console.log("sxsy-checkin: POST 完成 HTTP " + (response ? response.status : 0) + " | " + formBody);
+        console.log("sxsy-checkin: POST 完成 HTTP " + (response ? response.status : 0) + " | " + maskForm(formBody));
         resolve({ ok: true, status: response ? response.status : 0, body: String(body || ""), headers: hs });
       }
     );
@@ -353,7 +348,9 @@ function askOcr(bytes) {
         headers: headers,
         body: payload,
         timeout: REQ_TIMEOUT,
-        "auto-redirect": true
+        "auto-redirect": true,
+        // 自建 VPS 网关用自签证书，这里显式允许（脚本其余请求均显式 insecure:false）
+        insecure: true
       },
       function (error, response, data) {
         if (error) {
@@ -574,7 +571,7 @@ function successNotify(json, extra, t0) {
   var d = (json && json.data) || {};
   var body = lines([
     daysLine(d.streak, d.total),
-    d.today_credit !== undefined ? "💰 今日 +" + d.today_credit + " 积分" : "",
+    d.today_credit != null ? "💰 今日 +" + d.today_credit + " 积分" : "",
     extra ? "🤖 " + extra + "识别通过" : ""
   ]);
   notify("✅ 签到成功", body || ((json && json.msg) || "签到成功"));
@@ -592,7 +589,7 @@ async function main() {
       "📍 站点：" + picked.loginHost,
       "👉 请在浏览器重新登录一次",
       "🔐 Cookie 会自动更新"
-    ]));
+    ]), "https://" + picked.loginHost + "/plugin.php?id=" + PLUGIN_ID + ":index");
     return;
   }
   if (!picked.host) {

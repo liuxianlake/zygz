@@ -58,13 +58,13 @@ if (!cookie) {
       }
       if (ok) {
         $notification.post(
-          "South-Plus 签到",
+          "South-Plus",
           old ? "🔄 Cookie 已自动刷新" : "✅ Cookie 捕获成功",
           "会话 Cookie 已保存（键: " + keys.join(", ") + "）"
         );
         console.log("sp-cookie: Cookie 已保存，长度 " + cookie.length + "，键: " + keys.join(", "));
       } else {
-        $notification.post("South-Plus 签到", "❌ Cookie 保存失败", "请重启 Loon 后重新访问论坛");
+        $notification.post("South-Plus", "❌ Cookie 保存失败", "请重启 Loon 后重新访问论坛");
       }
       $done({});
     }
