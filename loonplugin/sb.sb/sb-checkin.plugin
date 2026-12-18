@@ -6,7 +6,7 @@
 #!tag = 签到
 #!loon_version = 3.5.1(983)
 #!system = iOS,iPadOS
-#!date = 2026-12-17
+#!date = 2026-12-18
 #!type = normal
 
 [Argument]
@@ -30,9 +30,9 @@ notify = switch,true,tag=签到通知,desc=签到结果推送到系统通知
 request if ${url} ~= /^https?:\/\/([^\/]+\.)?(sb|linux)\.sb\// then script("https://raw.githubusercontent.com/liuxianlake/zygz/main/loonplugin/sb.sb/sb-cookie.js?v=20261217a", {${checkin_url}, ${capture_mode}}) with tag="sb论坛Cookie捕获", timeout=20
 # 2. 定时自动签到（自动完成：取 CSRF → Cap 人机验证 → POST 签到 → 解析结果）
 #    注意 timeout 需 300 秒：Cap 的工作量证明在手机上要跑十几到几十秒
-cron ${cron_expr} then script("https://raw.githubusercontent.com/liuxianlake/zygz/main/loonplugin/sb.sb/sb-checkin.js?v=20261217a", {${checkin_url}, ${checkin_method}, ${signin_message}, ${success_keyword}, ${notify}, ${cap_node}}) with tag="sb论坛自动签到", timeout=300
+cron ${cron_expr} then script("https://raw.githubusercontent.com/liuxianlake/zygz/main/loonplugin/sb.sb/sb-checkin.js?v=20261218a", {${checkin_url}, ${checkin_method}, ${signin_message}, ${success_keyword}, ${notify}, ${cap_node}}) with tag="sb论坛自动签到", timeout=300
 # 3. 手动签到（用于配置后测试，同样需要等人机验证算完）
-generic then script("https://raw.githubusercontent.com/liuxianlake/zygz/main/loonplugin/sb.sb/sb-checkin.js?v=20261217a", {${checkin_url}, ${checkin_method}, ${signin_message}, ${success_keyword}, ${notify}, ${cap_node}}) with tag="sb论坛手动签到", timeout=300, img_url="checkmark.circle"
+generic then script("https://raw.githubusercontent.com/liuxianlake/zygz/main/loonplugin/sb.sb/sb-checkin.js?v=20261218a", {${checkin_url}, ${checkin_method}, ${signin_message}, ${success_keyword}, ${notify}, ${cap_node}}) with tag="sb论坛手动签到", timeout=300, img_url="checkmark.circle"
 
 [Mitm]
 hostname = sb.sb, *.sb.sb, linux.sb, *.linux.sb

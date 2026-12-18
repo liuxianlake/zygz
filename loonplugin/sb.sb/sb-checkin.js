@@ -763,9 +763,12 @@ function capParseInstrScript(script) {
  * 静态白名单：探测脚本段来自浏览器端，只应是「纯算术 + 局部变量」。
  * 拒绝任何能触达 Loon 全局对象（$xxx）或逃逸求值环境的构造，避免被污染的
  * Cap 响应把执行权限带进 Loon 运行时（可读 $persistentStore 里的 Cookie）。
+ * 注（2026-12-18）：新版探测脚本用局部函数 `F.prototype=p` 做原型链算术，
+ * 局部函数上的 prototype 赋值本身无害；真正危险的是触碰内建对象原型
+ * （Object/Function.prototype 等，可沿原型链摸到全局）→ 只拦这一种。
  */
 var CAP_INSTR_MAX_LEN = 200000;
-var CAP_INSTR_BAD = /(?:\$[A-Za-z_]|\beval\b|\bFunction\b|\bconstructor\b|\bglobalThis\b|\bimport\b|\brequire\b|\bprocess\b|\bfetch\b|\bXMLHttpRequest\b|\bpostMessage\b|\bWebSocket\b|\bdocument\.cookie\b|\blocalStorage\b|\bsessionStorage\b|\bindexedDB\b|\b__proto__\b|\bprototype\b)/;
+var CAP_INSTR_BAD = /(?:\$[A-Za-z_]|\beval\b|\bFunction\b|\bconstructor\b|\bglobalThis\b|\bimport\b|\brequire\b|\bprocess\b|\bfetch\b|\bXMLHttpRequest\b|\bpostMessage\b|\bWebSocket\b|\bdocument\.cookie\b|\blocalStorage\b|\bsessionStorage\b|\bindexedDB\b|\b__proto__\b|\b(?:Object|Array|String|Number|Boolean|Symbol|BigInt|RegExp|Date|Error|Promise|Reflect|Proxy|Map|Set|Performance|EventTarget|Event|Navigator|Window|Document|Element|Node)\.prototype\b)/;
 function capInstrBodyAllowed(body) {
   var s = String(body || "");
   if (!s || s.length > CAP_INSTR_MAX_LEN) return "长度异常";
