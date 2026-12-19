@@ -142,8 +142,12 @@ var CAP_TIMEOUT = 15000;
 /** 整个 cap 流程最多重来几轮（每轮 = 新挑战 + 重新解 PoW + 重新 redeem） */
 var CAP_FLOW_MAX = 3;
 
-/** 单次取得 cap-token 的墙钟预算（ms），超出即放弃 */
-var CAP_FLOW_BUDGET = 75000;
+/**
+ * 单次取得 cap-token 的墙钟预算（ms），超出即放弃。
+ * 2026-12-19：75s → 600s。cron 在锁屏后台时 JS 会被 iOS 挂起（实测 PoW 6s 拖成
+ * 621s），预算太小会导致「总算完但 token 已过期、又来不及重新来一轮」。
+ */
+var CAP_FLOW_BUDGET = 600000;
 
 /** 记住「上次把 cap 打通的那个出口」，下次优先用；空 = 从未成功过 */
 var CAP_ROUTE_KEY = "sb_cap_route";
@@ -878,6 +882,142 @@ function capBuildD(ua) {
   };
 }
 
+/* ---- Cap layout 封装（2026-12-19 起）------------------------------------------------
+ * 服务端 binding.ly 启用后：
+ *   ① 载荷 d 必须是 ly[1]/ly[2] 驱动的 xorshift 流加密 + base64（明文 JSON 会被判 failed_challenge）；
+ *   ② 数据键名按 aliasLayout(ly[0], "t:"|"p:", key) 改写，state 基于「改名后的 canonical JSON」计算。
+ * ly[1]、ly[2] 直接嵌在脚本的加密函数字面量里；ly[0] 不在响应里，但 hashWith 每字节
+ * 「先异或再乘 FNV prime（mod 2^32）」可逆 → 从脚本里的别名键反推种子。
+ * 脚本内探针键是白名单映射：只映射 buildProbe 认识的键，其余会丢弃（我们的 p 字段都在白名单内）。
+ * ------------------------------------------------------------------------------------ */
+var CAP_FNV_INV = 899433627;   // 16777619 在 mod 2^32 下的逆元
+var CAP_TOP_KEYS = ["v", "el", "p", "vp", "hp", "ag", "ce", "ia", "bh", "lw", "is"];
+
+function capHashWith(seed, str) {
+  var h = seed >>> 0;
+  for (var i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = (h + (h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24)) >>> 0;
+  }
+  return h >>> 0;
+}
+
+function capHashSeedInvert(finalHash, str) {
+  var h = finalHash >>> 0;
+  for (var i = str.length - 1; i >= 0; i--) {
+    h = ((Math.imul(h, CAP_FNV_INV) >>> 0) ^ str.charCodeAt(i)) >>> 0;
+  }
+  return h >>> 0;
+}
+
+function capAliasKey(seed, ns, k) {
+  return "k" + capHashWith(seed, ns + k).toString(36);
+}
+
+/** 从探测脚本里解析 layout = { seed, x, y }；无 layout（旧版）时返回 null */
+function capParseLayout(script) {
+  var em = String(script || "").match(/x=(-?\d+)\|0,c=(\d+)/);
+  if (!em) return null;
+  var ly = { x: Number(em[1]) | 0, y: Number(em[2]) & 255 };
+  var re = /\bk[0-9a-z]{2,12}\b/g;
+  var seen = {}, m, tries = 0;
+  while ((m = re.exec(script)) && tries < 400) {
+    var tok = m[0];
+    if (seen[tok]) continue;
+    seen[tok] = 1;
+    tries++;
+    if (tok.length < 4) continue;
+    var hv = parseInt(tok.slice(1), 36);
+    if (!isFinite(hv)) continue;
+    var seed = capHashSeedInvert(hv, "t:v");
+    if (!(seed >= 1 && seed <= 0x7fffffff)) continue;
+    var ok = true;
+    for (var i = 0; i < CAP_TOP_KEYS.length; i++) {
+      if (script.indexOf(capAliasKey(seed, "t:", CAP_TOP_KEYS[i])) < 0) { ok = false; break; }
+    }
+    if (!ok) continue;
+    if (script.indexOf(capAliasKey(seed, "p:", "ua")) < 0) continue;
+    if (script.indexOf(capAliasKey(seed, "p:", "mainNav")) < 0) continue;
+    ly.seed = seed;
+    return ly;
+  }
+  return null;
+}
+
+/** 按 layout 改写数据键名（顶层 t:，p 内层 p:） */
+function capAliasD(data, seed) {
+  var out = {};
+  for (var k in data) {
+    if (!Object.prototype.hasOwnProperty.call(data, k)) continue;
+    var v = data[k];
+    if (k === "p" && v && typeof v === "object") {
+      var p2 = {};
+      for (var pk in v) {
+        if (Object.prototype.hasOwnProperty.call(v, pk)) p2[capAliasKey(seed, "p:", pk)] = v[pk];
+      }
+      out[capAliasKey(seed, "t:", k)] = p2;
+    } else {
+      out[capAliasKey(seed, "t:", k)] = v;
+    }
+  }
+  return out;
+}
+
+function capUtf8Bytes(s) {
+  var out = [];
+  for (var i = 0; i < s.length; i++) {
+    var c = s.charCodeAt(i);
+    if (c < 0x80) out.push(c);
+    else if (c < 0x800) {
+      out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
+    } else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+      var c2 = s.charCodeAt(i + 1);
+      if (c2 >= 0xdc00 && c2 <= 0xdfff) {
+        var cp = 0x10000 + ((c - 0xd800) << 10) + (c2 - 0xdc00);
+        out.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+        i++;
+      } else {
+        out.push(0xef, 0xbf, 0xbd);
+      }
+    } else {
+      out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+    }
+  }
+  return out;
+}
+
+function capB64Encode(bytes) {
+  var out = "", i = 0;
+  for (; i + 2 < bytes.length; i += 3) {
+    var n = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
+    out += CAP_B64[(n >> 18) & 63] + CAP_B64[(n >> 12) & 63] + CAP_B64[(n >> 6) & 63] + CAP_B64[n & 63];
+  }
+  var rem = bytes.length - i;
+  if (rem === 1) {
+    var n1 = bytes[i] << 16;
+    out += CAP_B64[(n1 >> 18) & 63] + CAP_B64[(n1 >> 12) & 63] + "==";
+  } else if (rem === 2) {
+    var n2 = (bytes[i] << 16) | (bytes[i + 1] << 8);
+    out += CAP_B64[(n2 >> 18) & 63] + CAP_B64[(n2 >> 12) & 63] + CAP_B64[(n2 >> 6) & 63] + "=";
+  }
+  return out;
+}
+
+/** encryptLayout 等价实现：xorshift32(ly.x) 流加密 + base64 */
+function capEncryptLayout(ly, text) {
+  var bytes = capUtf8Bytes(text);
+  var x = ly.x | 0, c = ly.y & 255;
+  var enc = [];
+  for (var i = 0; i < bytes.length; i++) {
+    x ^= x << 13;
+    x ^= x >>> 17;
+    x ^= x << 5;
+    c = bytes[i] ^ (x & 255) ^ c;
+    enc.push(c & 255);
+  }
+  return capB64Encode(enc);
+}
+
 /**
  * 完整构造 instrumentation 载荷：{ i, state, d }
  * 成功返回 { instr }，失败返回 { error }
@@ -904,7 +1044,17 @@ function capBuildInstr(blob, ua) {
     return { error: "dvKey 计算失败: " + String(e && e.message ? e.message : e) };
   }
 
-  var ser = JSON.stringify(capCanon(capBuildD(ua)));
+  var baseD = capBuildD(ua);
+  var lay = capParseLayout(script);
+  var ser, dOut;
+  if (lay) {
+    ser = JSON.stringify(capCanon(capAliasD(baseD, lay.seed)));
+    dOut = capEncryptLayout(lay, ser);
+    console.log("sb-checkin: [cap] 检测到 layout 封装，d 已加密（" + dOut.length + " 字符）");
+  } else {
+    ser = JSON.stringify(capCanon(baseD));
+    dOut = ser;
+  }
 
   // mix = 4 个 dvKey 值按变量顺序用逗号拼接（服务端与客户端一致）
   var parts = [];
@@ -926,7 +1076,7 @@ function capBuildInstr(blob, ua) {
     state[v] = ((bits & 0x7fffffff) % 900000) + 100000;
   }
 
-  return { instr: { i: p.id, state: state, d: ser } };
+  return { instr: { i: p.id, state: state, d: dOut } };
 }
 
 /**
@@ -1113,6 +1263,17 @@ function capFetchToken(endpoint, ua, siteOrigin, cb) {
         return cb("工作量证明计算失败: " + String(e && e.message ? e.message : e));
       }
       console.log("sb-checkin: [cap] PoW 求解完成，耗时 " + (Date.now() - t0) + "ms");
+
+      // ⚠️ 2026-12-19：锁屏/后台时 JS 被 iOS 挂起 → PoW 算完挑战可能已过期（TTL 5 分钟），
+      // 拿过期 token 去 redeem 必 403。这里发现已到期就丢弃这轮、重置预算、换新挑战重来；
+      // 用户解锁后新挑战几秒就能通过，不再白跑一次失效的 redeem。
+      var expiresAt = Number(ch.expires) || 0;
+      if (expiresAt && Date.now() >= expiresAt - 3000) {
+        lastErr = "挑战已过期（PoW 耗时 " + (Date.now() - t0) + "ms，脚本可能被后台挂起），已换新挑战重来";
+        console.log("sb-checkin: [cap] " + lastErr);
+        startedAt = Date.now();
+        return startFlow();
+      }
 
       // 3) 兑换 cap-token
       var payload = { token: ch.token, solutions: solutions };
