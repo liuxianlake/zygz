@@ -4,15 +4,45 @@
 # https://raw.githubusercontent.com/liuxianlake/zygz/main/rule/MuseAI.list,policy=PROXY,tag=MuseAI,enabled=true
 #
 # 说明：订阅文件内不写策略，策略由引用处的 policy= 指定
+# 域名清单为自用整理，并非 Meta 官方清单
 
-# ================= Muse AI 站点（含子域）=================
+# ================= Muse / Meta AI 站点（含子域）=================
 DOMAIN-SUFFIX,muse.ai
 DOMAIN-SUFFIX,metaaivm.com
 DOMAIN-SUFFIX,metaaiusercontent.com
+DOMAIN-SUFFIX,meta.ai
+DOMAIN-SUFFIX,museai.com
+DOMAIN-SUFFIX,ecto1.ai
 DOMAIN-SUFFIX,ecto1usercontent.com
+DOMAIN-SUFFIX,meta-agents-apps.workers.dev
+
+# ================= Meta AI 服务与实时端点 =================
+DOMAIN,meta-ohttp-config-prod.fastly-edge.com
+DOMAIN,meta-ohttp-relay-prod.fastly-edge.com
+DOMAIN,imagine.meta.com
+DOMAIN-SUFFIX,hatch.club
+DOMAIN,node.hatch.one
+DOMAIN,genai-hatch-realtime.facebook.com
+DOMAIN,meta-ai-realtime.facebook.com
+DOMAIN,shortwave.facebook.com
+DOMAIN,ar-genai.graph.meta.com
 
 # ================= Meta 账号与 API 端点 =================
-DOMAIN,hatch-api.meta.ai
+DOMAIN-SUFFIX,ai.meta.com
+DOMAIN-SUFFIX,aidemos.meta.com
 DOMAIN,auth.meta.com
 DOMAIN,accountscenter.meta.com
 DOMAIN,meta.graph.meta.com
+DOMAIN,ar.graph.meta.com
+DOMAIN,graph.facebook.com
+DOMAIN,b-graph.facebook.com
+DOMAIN,www.facebook.com
+DOMAIN,ep7.facebook.com
+
+# ================= Llama 与 Meta 相关域名 =================
+DOMAIN-SUFFIX,llama.com
+DOMAIN-SUFFIX,llamameta.net
+DOMAIN-SUFFIX,atmeta.com
+
+# ================= 关键词兜底 =================
+DOMAIN-KEYWORD,muse-spark
