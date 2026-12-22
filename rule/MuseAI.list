@@ -36,8 +36,11 @@ DOMAIN,meta.graph.meta.com
 DOMAIN,ar.graph.meta.com
 DOMAIN,graph.facebook.com
 DOMAIN,b-graph.facebook.com
-DOMAIN,www.facebook.com
-DOMAIN,ep7.facebook.com
+DOMAIN-SUFFIX,facebook.com
+DOMAIN-SUFFIX,facebook.net
+DOMAIN-SUFFIX,fb.com
+DOMAIN-SUFFIX,fbcdn.net
+DOMAIN-SUFFIX,fbsbx.com
 
 # ================= Llama 与 Meta 相关域名 =================
 DOMAIN-SUFFIX,llama.com
