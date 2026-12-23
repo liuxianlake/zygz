@@ -121,6 +121,20 @@
  *       实测：本地复现同一 403，补齐后 detectAutomation 全闸门通过。
  * ⚠️ 日后若又出现 automated_browser_detected，先看 detect.js 新加的 gating
  *    项是否要求新的 d 字段（非 gating 的只会进 riskFlags，不影响放行）。
+ *
+ * ── 2026-12-23 修订（★ 本次：首个 GET / POST 加同路由重试）────────────
+ * 现象：8:30 cron 报 GET https://sb.sb/signin/ 失败
+ *       「LNGCDAsyncSocketTLSError … certificate verify failed」，
+ *       手动运行同一脚本则完全成功。
+ * 根因：并非站点或脚本逻辑问题，而是单个请求偶发 TLS 握手/出口异常
+ *       （与 2026-12-08 capjs.net 那次同类）。当时首个 GET 与最终 POST
+ *       都是一次性请求，一次抖动就整轮放弃；而所有请求又显式
+ *       insecure:false 严格校验证书，握手对象不对就直接失败。
+ * 对策：① GET 签到页失败后同路由重试 2 次（间隔 2s / 4s，GET 幂等）；
+ *       ② POST 仅在「请求未发出」（TLS 握手/证书/DNS/连接被拒）时同路由
+ *          重试 2 次 —— 此时 cap-token 未被消费，重发安全；超时/连接中断
+ *          仍走原有 onRetry（重新取 cap-token）路径，不拿旧 token 硬试；
+ *       ③ friendlyError 把证书类错误翻成「TLS 证书校验失败（出口异常）」。
  */
 
 var COOKIE_KEY = "sb_forum_cookie";
@@ -158,6 +172,9 @@ var POST_MAX_ATTEMPTS = 2;
 /** 距脚本启动超过这个时长就不再重试签到（给 cap 重算留出时间） */
 var POST_RETRY_BUDGET = 150000;
 
+/** 网络层失败后的同路由重试间隔（ms）：最多重试 2 次 */
+var NET_RETRY_DELAYS = [2000, 4000];
+
 var arg = typeof $argument === "object" && $argument !== null ? $argument : {};
 
 function notify(subtitle, content, opts) {
@@ -187,7 +204,16 @@ function friendlyError(e) {
   if (/hostname|could not be found|dns|resolve|解析/i.test(s)) return "域名解析失败";
   if (/refused|reset|closed|interrupted/i.test(s)) return "连接被中断";
   if (/cancel/i.test(s)) return "请求被取消";
+  if (/certificate|SSL routines|TLSError|cert verify/i.test(s)) return "TLS 证书校验失败（出口异常）";
   return s.replace(/^Error:\s*/i, "");
+}
+
+/**
+ * 判断错误是否发生在「请求发出之前」（TLS 握手/证书/连接被拒/DNS/本机断网）。
+ * 这类失败服务端肯定没收到，重发不会重复提交，也不会消费一次性 cap-token。
+ */
+function isPreSendError(e) {
+  return /TLSError|certificate|SSL routines|SSL|handshake|refused|could not be found|dns|resolve|解析|offline|not connected/i.test(String(e || ""));
 }
 
 /**
@@ -1377,10 +1403,12 @@ function main() {
 
   /**
    * 第 3 步：POST 签到（可带 capToken）
-   * @param onRetry 网络超时后的重来入口（null = 不再重试）。
-   *                cap-token 是一次性的，重来必须重新走一遍 Cap 验证。
+   * @param onRetry 重来入口（null = 不再重试）。
+   *                cap-token 是一次性的，超时类失败重来必须重新走一遍 Cap 验证。
+   * @param attempt 同路由尝试次数（仅「请求未发出」类失败时递增，不耗 cap-token）。
    */
-  function doCheckin(target, csrf, capToken, onRetry) {
+  function doCheckin(target, csrf, capToken, onRetry, attempt) {
+    var tryNo = attempt || 1;
     var msg = String(arg.signin_message || "").trim();
     var body = "_csrf=" + encodeURIComponent(csrf) + "&message=" + encodeURIComponent(msg);
     if (capToken) body += "&cap-token=" + encodeURIComponent(capToken);
@@ -1392,10 +1420,20 @@ function main() {
       "X-Requested-With": "XMLHttpRequest"
     });
     postOpts.body = body;
-    console.log("sb-checkin: POST " + target + "（含 cap-token=" + (capToken ? "是" : "否") + "）");
+    console.log("sb-checkin: POST " + target + "（含 cap-token=" + (capToken ? "是" : "否") +
+      (tryNo > 1 ? "，第 " + tryNo + " 次尝试" : "") + "）");
 
     $httpClient.post(postOpts, function (err2, resp2, data2) {
       if (err2) {
+        // 请求根本没发出去（TLS 握手/证书/DNS/连接被拒）时 cap-token 不会被消费，
+        // 同路由重试安全；超时/连接中断可能已到服务端，交给 onRetry 换新 cap-token
+        if (isPreSendError(err2) && tryNo <= NET_RETRY_DELAYS.length) {
+          var wait = NET_RETRY_DELAYS[tryNo - 1];
+          console.log("sb-checkin: POST 失败（第 " + tryNo + " 次，请求未发出）：" + err2 +
+            "，" + (wait / 1000) + "s 后同路由重试");
+          setTimeout(function () { doCheckin(target, csrf, capToken, onRetry, tryNo + 1); }, wait);
+          return;
+        }
         if (onRetry) {
           console.log("sb-checkin: POST 失败 " + err2 + "，重新取 cap-token 后重试");
           return onRetry();
@@ -1403,6 +1441,7 @@ function main() {
         notify("🔌 签到请求失败", lines([
           "📍 提交到：" + target,
           "⚠️ " + friendlyError(err2),
+          tryNo > 1 ? "🔁 已同路由重试 " + (tryNo - 1) + " 次" : "",
           "👉 稍后可再跑一次「手动签到」"
         ]));
         console.log("sb-checkin: POST 失败 " + err2);
@@ -1560,15 +1599,24 @@ function main() {
    * 拉取签到页。站点曾把签到页由 /signin/ 改为 /checkin/，
    * 若配置地址返回 404，会自动改用新路径再试一次（allowAltPath）。
    */
-  function fetchCheckinPage(pageUrl, allowAltPath) {
-    console.log("sb-checkin: 正在请求 " + pageUrl);
+  function fetchCheckinPage(pageUrl, allowAltPath, attempt) {
+    var tryNo = attempt || 1;
+    console.log("sb-checkin: 正在请求 " + pageUrl + (tryNo > 1 ? "（第 " + tryNo + " 次尝试）" : ""));
     $httpClient.get(baseOptions(pageUrl), function (err, resp, data) {
     if (err) {
+      // 网络/TLS 抖动（如出口握手异常）同路由重试：GET 幂等，安全
+      if (tryNo <= NET_RETRY_DELAYS.length) {
+        var wait = NET_RETRY_DELAYS[tryNo - 1];
+        console.log("sb-checkin: GET 失败（第 " + tryNo + " 次）：" + err + "，" + (wait / 1000) + "s 后重试");
+        setTimeout(function () { fetchCheckinPage(pageUrl, allowAltPath, tryNo + 1); }, wait);
+        return;
+      }
       notify("🔌 签到页打不开", lines([
         "📍 " + pageUrl,
-        "⚠️ " + friendlyError(err)
+        "⚠️ " + friendlyError(err),
+        "🔁 已重试 " + NET_RETRY_DELAYS.length + " 次"
       ]));
-      console.log("sb-checkin: GET 失败 " + err);
+      console.log("sb-checkin: GET 失败（已重试 " + NET_RETRY_DELAYS.length + " 次）" + err);
       $done();
       return;
     }
