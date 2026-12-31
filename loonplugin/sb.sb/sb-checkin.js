@@ -1,5 +1,5 @@
 /**
- * sb.sb（烧饼论坛）签到脚本（Cron / Generic Script）v3
+ * sb.sb（烧饼论坛）签到脚本（Cron Script）v3
  *
  * 流程：
  *   1. GET 签到页，提取 _csrf / Cap 端点 / 真正的提交地址
@@ -44,7 +44,7 @@
  *       验证端点从签到页的 data-cap-api-endpoint 动态解析，站点换 key 也不失效。
  *
  * ⚠️ 性能：PoW 需要约 80 × 65536 次 SHA-256（纯 JS），iPhone 上大约
- *    10~60 秒。请把 cron/generic 的 timeout 设到 300 秒。这是 Cap 的设计
+ *    10~60 秒。请把 cron 的 timeout 设到 300 秒。这是 Cap 的设计
  *    目的（拖慢自动化），属正常现象，不是卡死。
  *
  * ── 2026-10-08 修订（★ 本次：Cap 请求换出口重试）───────────────────────
@@ -122,7 +122,7 @@
  * ⚠️ 日后若又出现 automated_browser_detected，先看 detect.js 新加的 gating
  *    项是否要求新的 d 字段（非 gating 的只会进 riskFlags，不影响放行）。
  *
- * ── 2026-12-23 修订（★ 本次：首个 GET / POST 加同路由重试）────────────
+ * ── 2026-12-23 修订（首个 GET / POST 加同路由重试）────────────
  * 现象：8:30 cron 报 GET https://sb.sb/signin/ 失败
  *       「LNGCDAsyncSocketTLSError … certificate verify failed」，
  *       手动运行同一脚本则完全成功。
@@ -135,6 +135,25 @@
  *          重试 2 次 —— 此时 cap-token 未被消费，重发安全；超时/连接中断
  *          仍走原有 onRetry（重新取 cap-token）路径，不拿旧 token 硬试；
  *       ③ friendlyError 把证书类错误翻成「TLS 证书校验失败（出口异常）」。
+ *
+ * ── 2026-12-31 修订（★ 本次：Cap 换成 seal 封装，layout 解析失效）──────
+ * 现象：Cookie、签到页、_csrf、PoW 都正常，redeem 三轮稳定 403
+ *       「Blocked by instrumentation (failed_challenge)」；日志里没有
+ *       「检测到 layout 封装，d 已加密」一行，d=1384 字节（明文长度）。
+ * 根因：Cap 上游 2026-12-28（tiagozip/cap a7006f3）把 instrumentation
+ *       脚本打乱压缩、载荷改成 seal 封装：顶层/探针/signal 改为按种子
+ *       洗牌的位置数组，嵌套对象键名改成 16 位哈希，序列化后用脚本内
+ *       嵌的 ChaCha 密钥加密（nonce + 密文 base64）。旧 capParseLayout
+ *       找的是上一版 x=..|0,c=.. 的 xorshift 封装，解析不到就静默回退
+ *       明文 d，服务端 openLayout 解不开/对不上 → failed_challenge。
+ * 对策：① 从脚本里抠出封装表 T、洗牌种子与 ChaCha 密钥字，自己按
+ *          同等算法打包（位置数组 + 哈希键）并加密，不执行服务端脚本；
+ *       ② 探针字段表对齐新版 SHAPE（48 字段版与加 tm 的 49 字段版都认），
+ *          形状对不上就明确报错停下，不再发注定失败的明文重试三轮；
+ *       ③ 上一版 legacy 封装保留为回退，服务端回滚时仍可工作；
+ *       ④ 插件去掉 generic 手动入口，验证改点 cron 脚本的运行按钮。
+ *       离线已用上游新版代码生成挑战并跑通服务端同等校验逻辑；
+ *       是否签到成功仍以 Loon 里手动运行一次的日志为准。
  */
 
 var COOKIE_KEY = "sb_forum_cookie";
@@ -887,6 +906,9 @@ function capBuildD(ua) {
       // redeem 一律 403 automated_browser_detected。
       // 服务端只要求 4 个必需项存在且自检未抛错（s=0）、mathRandom 不恒定、
       // automationMarkers 不含自动化标记；不比对具体数值。
+      // tm = 各探针耗时记录（2026-12-29 新增字段）；空数组表示无超时/报错项，
+      // 服务端只拿它做报告，不参与放行判定。旧版形状没有这个键，会被忽略。
+      tm: [],
       sg: {
         mathRandom: { s: 0, v: [0.5731, 0.2958] },
         nodeProcess: { s: 0, v: false },
@@ -908,13 +930,24 @@ function capBuildD(ua) {
   };
 }
 
-/* ---- Cap layout 封装（2026-12-19 起）------------------------------------------------
- * 服务端 binding.ly 启用后：
- *   ① 载荷 d 必须是 ly[1]/ly[2] 驱动的 xorshift 流加密 + base64（明文 JSON 会被判 failed_challenge）；
- *   ② 数据键名按 aliasLayout(ly[0], "t:"|"p:", key) 改写，state 基于「改名后的 canonical JSON」计算。
- * ly[1]、ly[2] 直接嵌在脚本的加密函数字面量里；ly[0] 不在响应里，但 hashWith 每字节
- * 「先异或再乘 FNV prime（mod 2^32）」可逆 → 从脚本里的别名键反推种子。
- * 脚本内探针键是白名单映射：只映射 buildProbe 认识的键，其余会丢弃（我们的 p 字段都在白名单内）。
+/* ---- Cap layout 封装 -------------------------------------------------------------
+ * 两代封装，capBuildInstr 先认新版、再认旧版，都认不出就明确报错：
+ *
+ * 【新版 seal，2026-12-28 起】binding.ly = [种子, 16 字节密钥 hex]。
+ *   ① 顶层 / 探针 p / signal sg 三层改成位置数组：槽位顺序由种子驱动
+ *      xorshift 洗牌决定（slotOrder），字段名不再出现在载荷里；
+ *   ② 其余嵌套对象（mainNav、hp、engine 等）键名改成
+ *      hashWith(种子, 键名) >>> 16 的 16 位哈希；
+ *   ③ 打包结果 canonical 序列化后，前面加 1 字节压缩标记（0=未压缩），
+ *      用脚本内嵌的 ChaCha 密钥加密，nonce(12) + 密文再 base64。
+ *   封装表 T（每层槽位/哈希/子层编号）、种子、密钥字都直接嵌在下发的
+ *   探测脚本里，抠出来自己算即可，不执行服务端脚本。
+ *
+ * 【旧版 legacy，2026-12-19 起】binding.ly = [种子, x, c]。
+ *   ① 载荷 d 必须是 ly[1]/ly[2] 驱动的 xorshift 流加密 + base64；
+ *   ② 数据键名按 aliasLayout(ly[0], "t:"|"p:", key) 改写，state 基于
+ *      「改名后的 canonical JSON」计算。ly[0] 不在响应里，但 hashWith
+ *      每字节「先异或再乘 FNV prime（mod 2^32）」可逆 → 从别名键反推。
  * ------------------------------------------------------------------------------------ */
 var CAP_FNV_INV = 899433627;   // 16777619 在 mod 2^32 下的逆元
 var CAP_TOP_KEYS = ["v", "el", "p", "vp", "hp", "ag", "ce", "ia", "bh", "lw", "is"];
@@ -1044,6 +1077,191 @@ function capEncryptLayout(ly, text) {
   return capB64Encode(enc);
 }
 
+
+/* ---- 新版 seal 封装（2026-12-28 起）---- */
+
+// 顶层字段顺序与 Cap 服务端 SHAPE 一致（位置数组的原始下标）
+var CAP_TOP_KEYS_V2 = ["v", "el", "vp", "ag", "ia", "ce", "lw", "is", "wa", "p", "hp", "bh"];
+// 探针字段顺序：48 字段版（2026-12-28）与加 tm 的 49 字段版（2026-12-29）
+var CAP_PROBE_KEYS_48 = ["ua", "productSub", "webdriver", "oscpu", "deviceMemory",
+  "uaDataPresent", "pdfViewerEnabled", "outerWH", "isExtended", "fontWidths",
+  "maxTouchPoints", "juggler", "evalLen", "langs", "activeText", "lies", "cv", "dr",
+  "tzo", "ws", "na", "ig", "sd", "no", "fm", "em", "urlq", "sm", "mct", "gp", "mz",
+  "voices", "lc", "nl", "mc", "kbd", "uaData", "plugins", "engine", "screen",
+  "stealth", "glsh", "tamper", "mainNav", "workerNav", "sg", "hev", "gpu"];
+var CAP_PROBE_KEYS_49 = CAP_PROBE_KEYS_48.slice(0, 36).concat(["tm"], CAP_PROBE_KEYS_48.slice(36));
+// signal 字段顺序与服务端 SHAPE.p.sg 一致
+var CAP_SIGNAL_KEYS = ["attackGlobals", "automationMarkers", "createElementOverride",
+  "cssTrigonometry", "deviceMemory", "eventIsTrusted", "fontList", "frameWebdriver",
+  "getterToStringTrap", "hardwareConcurrency", "instanceOverrides", "intlLocale",
+  "languages", "languagesWritable", "mathRandom", "mathResults", "mimeTypePrototypes",
+  "monochromeDepth", "nanSignByte", "navigatorMethodNames", "nodeProcess", "oscpu",
+  "pdfViewerEnabled", "platform", "pluginIntegrity", "pluginPrototypes",
+  "radioFontFamily", "requestInitReads", "strippedBrowser", "timezone", "touchSupport",
+  "userAgent", "vendor", "vendorGlobals", "webgl2Limits", "webglRenderer"];
+
+/**
+ * 从探测脚本里抠新版 seal 封装：封装表 T、洗牌种子、ChaCha 密钥字。
+ * 脚本里没有封装表 → 返回 null（交给 legacy 解析）；有表但形状对不上
+ * → 返回 { error }，让上层明确报错，而不是发注定失败的载荷。
+ */
+function capParseSealLayout(script) {
+  var tm = String(script || "").match(/var T=(\[\[[\s\S]*?\]\]),f=function\(v,n\)/);
+  if (!tm) return null;
+  var table;
+  try { table = JSON.parse(tm[1]); } catch (e) { return { error: "seal 封装表解析失败" }; }
+  if (!Array.isArray(table) || table.length < 11) return { error: "seal 封装表形状异常" };
+  for (var i = 0; i < table.length; i++) {
+    if (!Array.isArray(table[i]) || !table[i].length) return { error: "seal 封装表形状异常" };
+    for (var j = 0; j < table[i].length; j++) {
+      var e = table[i][j];
+      var okEntry = typeof e === "number" ||
+        (Array.isArray(e) && e.length === 2 && typeof e[0] === "number" && typeof e[1] === "number");
+      if (!okEntry) return { error: "seal 封装表形状异常" };
+    }
+  }
+  // 三层位置数组的长度必须与已知字段表对得上，否则槽位映射不可信
+  if (table[0].length !== CAP_TOP_KEYS_V2.length) {
+    return { error: "seal 顶层字段数对不上（" + table[0].length + "），Cap 协议可能又更新了" };
+  }
+  var probeKeys = table[1].length === CAP_PROBE_KEYS_49.length ? CAP_PROBE_KEYS_49 :
+    table[1].length === CAP_PROBE_KEYS_48.length ? CAP_PROBE_KEYS_48 : null;
+  if (!probeKeys) {
+    return { error: "seal 探针字段数对不上（" + table[1].length + "），Cap 协议可能又更新了" };
+  }
+  if (!table[10] || table[10].length !== CAP_SIGNAL_KEYS.length) {
+    return { error: "seal signal 字段数对不上，Cap 协议可能又更新了" };
+  }
+  var sm = script.match(/\(q\[j\],(\d+)\)>>>16/);
+  if (!sm) return { error: "未找到 seal 洗牌种子" };
+  var km = script.match(/w=\[1634760805,824206446,2036477238,1797285236,(-?\d+),(-?\d+),(-?\d+),(-?\d+),(-?\d+),(-?\d+),(-?\d+),(-?\d+),0\]/);
+  if (!km) return { error: "未找到 seal 加密密钥" };
+  var keyWords = [Number(km[1]), Number(km[2]), Number(km[3]), Number(km[4])];
+  if (keyWords[0] !== Number(km[5]) || keyWords[1] !== Number(km[6]) ||
+      keyWords[2] !== Number(km[7]) || keyWords[3] !== Number(km[8])) {
+    return { error: "seal 加密密钥校验不符" };
+  }
+  return { table: table, seed: Number(sm[1]), keyWords: keyWords, probeKeys: probeKeys };
+}
+
+/** 与服务端 slotOrder 等价：种子驱动 xorshift，逐层洗牌出槽位顺序 */
+function capSlotOrders(seed, table) {
+  var x = seed | 0;
+  var orders = [];
+  for (var n = 0; n < table.length; n++) {
+    var order = [];
+    for (var i = 0; i < table[n].length; i++) order.push(i);
+    for (var j = order.length - 1; j > 0; j--) {
+      x ^= x << 13;
+      x ^= x >>> 17;
+      x ^= x << 5;
+      var k = (x >>> 0) % (j + 1);
+      var tmp = order[j]; order[j] = order[k]; order[k] = tmp;
+    }
+    orders.push(order);
+  }
+  return orders;
+}
+
+/** 把命名对象按槽位顺序摆成位置数组；没有的字段留空位（打包成 {} 空洞） */
+function capPositional(obj, keys, order) {
+  var out = new Array(order.length);
+  for (var slot = 0; slot < order.length; slot++) {
+    var key = keys[order[slot]];
+    if (key && obj && Object.prototype.hasOwnProperty.call(obj, key)) out[slot] = obj[key];
+  }
+  return out;
+}
+
+/** 与客户端 pack 等价：位置数组原样递归，嵌套对象键名换 16 位哈希 */
+function capPackLayout(table, seed, data) {
+  function pack(v, n) {
+    if (v === undefined || typeof v === "function") return {};
+    if (n < 0 || v === null || typeof v !== "object") return v;
+    var t = table[n], o = [], i;
+    function child(e) { return typeof e === "number" ? -1 : e[1]; }
+    if (Array.isArray(v)) {
+      for (i = 0; i < t.length; i++) o[i] = pack(v[i], child(t[i]));
+      return o;
+    }
+    for (i = 0; i < t.length; i++) o[i] = {};
+    var extra = {}, hasExtra = false;
+    var q = Object.keys(v);
+    for (var j = 0; j < q.length; j++) {
+      var key = q[j];
+      var h = +key >= 0 ? +key : capHashWith(seed, key) >>> 16;
+      for (i = 0; i < t.length; i++) {
+        if ((typeof t[i] === "number" ? t[i] : t[i][0]) === h) break;
+      }
+      if (i < t.length) o[i] = pack(v[key], child(t[i]));
+      else { extra[key] = v[key]; hasExtra = true; }
+    }
+    if (hasExtra) o[t.length] = extra;
+    return o;
+  }
+  return pack(data, 0);
+}
+
+/** 与客户端 seal 等价：ChaCha 流加密（未压缩标记 0），nonce + 密文 base64 */
+function capSealText(keyWords, text) {
+  var body = capUtf8Bytes(text);
+  var plain = [0].concat(body);
+  var nonce = [];
+  for (var i = 0; i < 12; i++) nonce.push((Math.random() * 256) | 0);
+  var w = [1634760805, 824206446, 2036477238, 1797285236,
+    keyWords[0] | 0, keyWords[1] | 0, keyWords[2] | 0, keyWords[3] | 0,
+    keyWords[0] | 0, keyWords[1] | 0, keyWords[2] | 0, keyWords[3] | 0, 0];
+  for (i = 0; i < 12; i += 4) {
+    w.push(nonce[i] | (nonce[i + 1] << 8) | (nonce[i + 2] << 16) | (nonce[i + 3] << 24));
+  }
+  var x = new Array(16);
+  var out = nonce.slice();
+  function mix(a, b, c, d, up, down) {
+    x[a] = (x[a] + x[b]) | 0;
+    var t = x[d] ^ x[a];
+    x[d] = (t << up) | (t >>> (32 - up));
+    x[c] = (x[c] + x[d]) | 0;
+    t = x[b] ^ x[c];
+    x[b] = (t << down) | (t >>> (32 - down));
+  }
+  function quarter(a, b, c, d) {
+    mix(a, b, c, d, 16, 12);
+    mix(a, b, c, d, 8, 7);
+  }
+  for (var at = 0; at < plain.length; at += 64) {
+    for (i = 0; i < 16; i++) x[i] = w[i] | 0;
+    for (var r = 0; r < 10; r++) {
+      for (i = 0; i < 4; i++) quarter(i, i + 4, i + 8, i + 12);
+      for (i = 0; i < 4; i++) {
+        quarter(i, ((i + 1) & 3) + 4, ((i + 2) & 3) + 8, ((i + 3) & 3) + 12);
+      }
+    }
+    for (i = 0; i < 64 && at + i < plain.length; i++) {
+      out.push(plain[at + i] ^ (((x[i >> 2] + w[i >> 2]) | 0) >>> ((i & 3) * 8)) & 255);
+    }
+    w[12] = (w[12] + 1) | 0;
+  }
+  return capB64Encode(out);
+}
+
+/** 新版 seal：命名 d → 位置数组 → 打包 → 序列化 → 加密，返回 { ser, dOut } */
+function capBuildSealedD(seal, baseD) {
+  var orders = capSlotOrders(seal.seed, seal.table);
+  var probe = {};
+  for (var k in baseD.p) {
+    if (Object.prototype.hasOwnProperty.call(baseD.p, k)) probe[k] = baseD.p[k];
+  }
+  probe.sg = capPositional(baseD.p.sg, CAP_SIGNAL_KEYS, orders[10]);
+  var top = {};
+  for (var t in baseD) {
+    if (Object.prototype.hasOwnProperty.call(baseD, t)) top[t] = baseD[t];
+  }
+  top.p = capPositional(probe, seal.probeKeys, orders[1]);
+  var data = capPositional(top, CAP_TOP_KEYS_V2, orders[0]);
+  var ser = JSON.stringify(capCanon(capPackLayout(seal.table, seal.seed, data)));
+  return { ser: ser, dOut: capSealText(seal.keyWords, ser) };
+}
+
 /**
  * 完整构造 instrumentation 载荷：{ i, state, d }
  * 成功返回 { instr }，失败返回 { error }
@@ -1071,15 +1289,24 @@ function capBuildInstr(blob, ua) {
   }
 
   var baseD = capBuildD(ua);
-  var lay = capParseLayout(script);
   var ser, dOut;
-  if (lay) {
+  var seal = capParseSealLayout(script);
+  if (seal && seal.error) return { error: seal.error };
+  if (seal) {
+    var sealed = capBuildSealedD(seal, baseD);
+    ser = sealed.ser;
+    dOut = sealed.dOut;
+    console.log("sb-checkin: [cap] 检测到新版 layout 封装，d 已打包加密（" + dOut.length + " 字符）");
+  } else {
+    var lay = capParseLayout(script);
+    if (!lay) {
+      // 两种封装都认不出：发出去只会 failed_challenge，明确报错停下，
+      // 不要像 2026-12-31 那样静默回退明文、白重试三轮。
+      return { error: "未找到 layout 封装（Cap 协议可能又更新了），已停止发送注定失败的明文载荷" };
+    }
     ser = JSON.stringify(capCanon(capAliasD(baseD, lay.seed)));
     dOut = capEncryptLayout(lay, ser);
     console.log("sb-checkin: [cap] 检测到 layout 封装，d 已加密（" + dOut.length + " 字符）");
-  } else {
-    ser = JSON.stringify(capCanon(baseD));
-    dOut = ser;
   }
 
   // mix = 4 个 dvKey 值按变量顺序用逗号拼接（服务端与客户端一致）
@@ -1442,7 +1669,7 @@ function main() {
           "📍 提交到：" + target,
           "⚠️ " + friendlyError(err2),
           tryNo > 1 ? "🔁 已同路由重试 " + (tryNo - 1) + " 次" : "",
-          "👉 稍后可再跑一次「手动签到」"
+          "👉 稍后可点定时脚本「sb论坛自动签到」的运行按钮再跑一次"
         ]));
         console.log("sb-checkin: POST 失败 " + err2);
         $done();
@@ -1792,7 +2019,7 @@ try {
   console.log("sb-checkin: 顶层异常 " + (e && e.stack ? e.stack : e));
   notify("💥 执行异常", lines([
     "⚠️ " + friendlyError(e && e.message ? e.message : e),
-    "👉 可稍后再跑一次「手动签到」"
+    "👉 可稍后点定时脚本「sb论坛自动签到」的运行按钮再跑一次"
   ]));
   $done();
 }

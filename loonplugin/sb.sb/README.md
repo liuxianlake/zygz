@@ -7,7 +7,7 @@ Loon 远程插件：浏览论坛时按需捕获 Cookie，定时自动完成 Cap 
 ```
 loonplugin/sb.sb/
 ├── sb-checkin.plugin   # 插件主文件（远程安装入口）
-├── sb-checkin.js       # 签到脚本（cron 定时 / 手动触发，含 Cap 人机验证）
+├── sb-checkin.js       # 签到脚本（cron 定时，可点运行按钮手动触发，含 Cap 人机验证）
 ├── sb-cookie.js        # Cookie 捕获脚本（request 阶段触发）
 ├── icon.png            # 插件图标
 └── README.md
@@ -26,7 +26,7 @@ Loon →「配置」→「插件」→ 右上角「+」→ 从链接安装，粘
 
 1. 确保 Loon 已开启、能访问论坛（**论坛屏蔽大陆 IP**，请确保 `sb.sb` / `linux.sb` 走代理出口）。
 2. 用 Safari 打开论坛并登录：没有 Cookie 时，浏览请求会触发 `sb-cookie.js` 校验登录态并保存，通知「✅ Cookie 已捕获并通过登录校验」即完成。
-3. 到「工具」→「脚本」里手动运行「sb论坛手动签到」测试一次，成功后等 cron 自动跑。
+3. 到「工具」→「脚本」里点定时脚本「sb论坛自动签到」的运行按钮测试一次，成功后等 cron 自动跑。
 
 ## 签到流程（已按实测实现，一般无需配置）
 
