@@ -1,0 +1,32 @@
+#!name = PANLIAN自动签到
+#!desc = PANLIAN（pinglian.lol）每日自动签到，签到成功当天解锁配额 +20 次（按需捕获 Cookie，仅在无 Cookie 或签到提示失效时才重新捕获），按设定时间自动签到并推送通知。
+#!author = liuxianlake
+#!homepage = https://github.com/liuxianlake/zygz
+#!icon = https://cdn.jsdelivr.net/gh/liuxianlake/zygz@main/loonplugin/pinglian/icon.png
+#!tag = 签到
+#!loon_version = 3.5.1(983)
+#!system = iOS,iPadOS
+#!date = 2026-12-31
+#!type = normal
+
+[Argument]
+capture_mode = select,"auto","always",tag=Cookie捕获策略,desc=auto:仅在没有Cookie或签到提示失效后才重新捕获（推荐）；always:每次浏览网站都校验并更新
+cron_expr = input,"10 8 * * *",tag=定时时间,desc=Cron 表达式（分 时 日 月 周），默认每天 8:10
+notify = switch,true,tag=签到通知,desc=签到结果推送到系统通知
+notify_when_signed = switch,false,tag=已签到也通知,desc=关（默认）：今日已签到时不打扰；开：已签到也会收到一条通知
+
+[General]
+
+[Rewrite]
+
+[Host]
+
+[Script]
+# 1. 浏览网站时按需捕获 Cookie（request 阶段触发；已有可用 Cookie 时不会覆盖）
+request if ${url} ~= /^https:\/\/pinglian\.lol\/api\// then script("https://raw.githubusercontent.com/liuxianlake/zygz/main/loonplugin/pinglian/pinglian-cookie.js?v=20261231a", {${capture_mode}}) with tag="PANLIAN Cookie捕获", timeout=20
+# 2. 定时自动签到（查状态 → 提交签到 → 复核确认 → 推送通知）
+#    配置后测试或补签：点这条定时脚本的运行按钮手动运行即可，不再单设手动入口
+cron ${cron_expr} then script("https://raw.githubusercontent.com/liuxianlake/zygz/main/loonplugin/pinglian/pinglian-checkin.js?v=20261231a", {${notify}, ${notify_when_signed}}) with tag="PANLIAN自动签到", timeout=120
+
+[Mitm]
+hostname = pinglian.lol
