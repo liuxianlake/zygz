@@ -24,10 +24,10 @@ notify_when_signed = switch,false,tag=已签到也通知,desc=关（默认）：
 
 [Script]
 # 1. 浏览网站时按需捕获 Cookie（request 阶段触发；已有可用 Cookie 时不会覆盖）
-request if ${url} ~= /^https:\/\/(m\.)?dian115\.com\/api\/portal\/(?!auth\/browser-)/ then script("https://raw.githubusercontent.com/liuxianlake/zygz/main/loonplugin/dian115/dian115-cookie.js?v=20261231a", {${capture_mode}}) with tag="癫影Cookie捕获", timeout=60
+request if ${url} ~= /^https:\/\/(m\.)?dian115\.com\/api\/portal\/(?!auth\/browser-)/ then script("https://raw.githubusercontent.com/liuxianlake/zygz/main/loonplugin/dian115/dian115-cookie.js?v=20261231b", {${capture_mode}}) with tag="癫影Cookie捕获", timeout=60
 # 2. 定时自动签到（浏览器验证签名 → 读积分 → 提交签到 → 复核积分 → 推送通知）
 #    配置后测试或补签：点这条定时脚本的运行按钮手动运行即可，不再单设手动入口
-cron ${cron_expr} then script("https://raw.githubusercontent.com/liuxianlake/zygz/main/loonplugin/dian115/dian115-checkin.js?v=20261231a", {${signin_mode}, ${notify}, ${notify_when_signed}}) with tag="癫影自动签到", timeout=180
+cron ${cron_expr} then script("https://raw.githubusercontent.com/liuxianlake/zygz/main/loonplugin/dian115/dian115-checkin.js?v=20261231b", {${signin_mode}, ${notify}, ${notify_when_signed}}) with tag="癫影自动签到", timeout=180
 
 [Mitm]
 hostname = m.dian115.com, dian115.com

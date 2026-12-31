@@ -266,7 +266,7 @@ function portalRequest(session, cookie, ua, method, path, bodyObj, cb) {
   if (session && session.enabled) {
     var ts = String(Math.round(Date.now() + session.offset));
     var nonce = b64url(randomBytes(24));
-    var msg = "portal-browser-request/v2 " + session.sessionId + " " + method + " " + path + " " + ts + " " + nonce;
+    var msg = "portal-browser-request/v2\n" + session.sessionId + "\n" + method + "\n" + path + "\n" + ts + "\n" + nonce;
     var sig = b64url(ecSign(session.priv, msg));
     headers["X-Portal-Browser-Proof"] = session.proof;
     headers["X-Portal-Browser-TS"] = ts;
