@@ -11,7 +11,7 @@ Loon 远程插件：每天自动完成 PANLIAN（pinglian.lol）每日签到，�
 | `pinglian-checkin.plugin` | 插件主文件（安装入口） |
 | `pinglian-checkin.js` | 签到脚本（cron 定时；测试/补签点它的运行按钮） |
 | `pinglian-cookie.js` | 浏览网站时按需捕获/校验 Cookie（request 阶段） |
-| `icon.png` | 插件图标（取自站点 favicon，裁为 256×256） |
+插件图标直接引用站点原图 `https://pinglian.lol/panli.png`（蓝底白字 P）。
 
 ## 安装
 
