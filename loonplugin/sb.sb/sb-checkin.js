@@ -136,7 +136,7 @@
  *          仍走原有 onRetry（重新取 cap-token）路径，不拿旧 token 硬试；
  *       ③ friendlyError 把证书类错误翻成「TLS 证书校验失败（出口异常）」。
  *
- * ── 2026-12-31 修订（★ 本次：Cap 换成 seal 封装，layout 解析失效）──────
+ * ── 2026-12-31 修订（Cap 换成 seal 封装，layout 解析失效）────────────
  * 现象：Cookie、签到页、_csrf、PoW 都正常，redeem 三轮稳定 403
  *       「Blocked by instrumentation (failed_challenge)」；日志里没有
  *       「检测到 layout 封装，d 已加密」一行，d=1384 字节（明文长度）。
@@ -154,6 +154,20 @@
  *       ④ 插件去掉 generic 手动入口，验证改点 cron 脚本的运行按钮。
  *       离线已用上游新版代码生成挑战并跑通服务端同等校验逻辑；
  *       是否签到成功仍以 Loon 里手动运行一次的日志为准。
+ *
+ * ── 2026-12-31 修订之二（★ 本次：redeem 请求未发出时原样重试）────────
+ * 现象：修复后实测签到成功（连续 126 天），但 redeem 第 1 轮报
+ *       「LNGCDAsyncSocketTLSError … certificate verify failed」，
+ *       脚本把 redeem 网络失败一律当 token 可能已消费，重新申请挑战
+ *       + 重算 PoW（多花约 6 秒）后第 2 轮才成功；签到 POST 同类
+ *       失败已有同路由重试，一次就过。
+ * 根因：TLS 握手阶段失败属于「请求未发出」，服务端没收到、token
+ *       未被消费，原样重发安全；旧逻辑不区分失败阶段，白算一轮。
+ * 对策：redeem 失败先用 isPreSendError 判断：请求未发出类延迟
+ *       2s / 4s 原样重试同一载荷（同出口、最多 2 次，不占重新申请
+ *       挑战的轮次）；超时/连接中断等可能已到服务端的仍绝不原样
+ *       重发、重新申请挑战；原样重试若回 already redeemed（误判
+ *       兜底），同样走重新申请挑战流程。
  */
 
 var COOKIE_KEY = "sb_forum_cookie";
@@ -1531,13 +1545,27 @@ function capFetchToken(endpoint, ua, siteOrigin, cb) {
       // 3) 兑换 cap-token
       var payload = { token: ch.token, solutions: solutions };
       if (instr) payload.instr = instr;
+      var redeemBody = JSON.stringify(payload);
 
-      capPost("redeem", JSON.stringify(payload), goodIdx, function (err2, resp2, data2, idx2) {
+      // redeemRetry = 已做的「请求未发出」原样重试次数（不占 CAP_FLOW 轮次，
+      // 轮次只数重新申请挑战的次数）。同出口、同载荷，noRetry=true 禁止换出口。
+      function redeemOnce(redeemRetry) {
+      capPost("redeem", redeemBody, goodIdx, function (err2, resp2, data2, idx2) {
         goodIdx = idx2;
 
         if (err2) {
-          // 网络层失败：这枚 token 可能已被服务端消费（响应丢在回程），
-          // 所以不能原样重发，只能连同 challenge 一起重来
+          // 「请求未发出」类失败（TLS 握手/证书/DNS/连接被拒）：服务端没收到，
+          // token 未被消费，原样重试同一载荷安全，省一轮重新申请挑战 + PoW。
+          if (isPreSendError(err2) && redeemRetry < NET_RETRY_DELAYS.length) {
+            var wait = NET_RETRY_DELAYS[redeemRetry];
+            console.log("sb-checkin: [cap] 兑换请求未发出（" + friendlyError(err2) +
+              "），token 未消费，" + (wait / 1000) + "s 后原样重试兑换（第 " +
+              (redeemRetry + 1) + " 次）");
+            setTimeout(function () { redeemOnce(redeemRetry + 1); }, wait);
+            return;
+          }
+          // 其余网络层失败（超时/连接中断等）：这枚 token 可能已被服务端消费
+          // （响应丢在回程），不能原样重发，只能连同 challenge 一起重来
           lastErr = "兑换请求失败（出口均无响应）: " + err2;
           console.log("sb-checkin: [cap] " + lastErr + "，重来");
           return startFlow();
@@ -1566,11 +1594,16 @@ function capFetchToken(endpoint, ua, siteOrigin, cb) {
         lastErr = "兑换失败（HTTP " + code2 + "）: " + reason;
         console.log("sb-checkin: [cap] " + lastErr + extra);
 
-        // 关键：redeem 是一次性消费请求。同一枚 token 重发必然失败
-        // （服务端已标记 redeemed，哪怕上一次只是「客户端超时」）。
-        // 因此这里绝不原样重试（noRetry=true 也禁止 capPost 换出口重发），只能申请新挑战重来。
+        // 关键：redeem 是一次性消费请求。服务端已给出响应，说明这枚 token
+        // 已被消费（包括原样重试时回 already redeemed 的误判兜底情况），
+        // 不能再原样重试，只能申请新挑战重来（仍受 CAP_FLOW_MAX 总轮次上限）。
+        if (/already redeemed/i.test(reason)) {
+          console.log("sb-checkin: [cap] token 已被服务端消费，重新申请挑战重来");
+        }
         return startFlow();
       }, true);
+      }
+      redeemOnce(0);
     });
   }
 
