@@ -1,0 +1,33 @@
+#!name = 癫影自动签到
+#!desc = 癫影（m.dian115.com）每日自动签到赚积分，支持运气/普通两种模式（按需捕获 Cookie，仅在无 Cookie 或签到提示失效时才重新捕获），按设定时间自动签到并推送通知。脚本内含纯 JS 浏览器验证签名实现。
+#!author = liuxianlake
+#!homepage = https://github.com/liuxianlake/zygz
+#!icon = https://m.dian115.com/icons/apple-touch-icon.png?v=madreel-1
+#!tag = 签到
+#!loon_version = 3.5.1(983)
+#!system = iOS,iPadOS
+#!date = 2026-12-31
+#!type = normal
+
+[Argument]
+signin_mode = select,"lucky","normal",tag=签到模式,desc=lucky:运气签到（49%拿3~10倍积分、10%拿1倍、20%空签、21%倒扣1倍）；normal:普通签到（稳拿当日积分）
+capture_mode = select,"auto","always",tag=Cookie捕获策略,desc=auto:仅在没有Cookie或签到提示失效后才重新捕获（推荐）；always:每次浏览网站都校验并更新
+cron_expr = input,"20 8 * * *",tag=定时时间,desc=Cron 表达式（分 时 日 月 周），默认每天 8:20
+notify = switch,true,tag=签到通知,desc=签到结果推送到系统通知
+notify_when_signed = switch,false,tag=已签到也通知,desc=关（默认）：今日已签到时不打扰；开：已签到也会收到一条通知
+
+[General]
+
+[Rewrite]
+
+[Host]
+
+[Script]
+# 1. 浏览网站时按需捕获 Cookie（request 阶段触发；已有可用 Cookie 时不会覆盖）
+request if ${url} ~= /^https:\/\/(m\.)?dian115\.com\/api\/portal\/(?!auth\/browser-)/ then script("https://raw.githubusercontent.com/liuxianlake/zygz/main/loonplugin/dian115/dian115-cookie.js?v=20261231a", {${capture_mode}}) with tag="癫影Cookie捕获", timeout=60
+# 2. 定时自动签到（浏览器验证签名 → 读积分 → 提交签到 → 复核积分 → 推送通知）
+#    配置后测试或补签：点这条定时脚本的运行按钮手动运行即可，不再单设手动入口
+cron ${cron_expr} then script("https://raw.githubusercontent.com/liuxianlake/zygz/main/loonplugin/dian115/dian115-checkin.js?v=20261231a", {${signin_mode}, ${notify}, ${notify_when_signed}}) with tag="癫影自动签到", timeout=180
+
+[Mitm]
+hostname = m.dian115.com, dian115.com
