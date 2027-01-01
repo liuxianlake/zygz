@@ -6,7 +6,7 @@
 #!tag = 签到
 #!loon_version = 3.5.1(983)
 #!system = iOS,iPadOS
-#!date = 2026-12-31
+#!date = 2027-01-01
 #!type = normal
 
 [Argument]
@@ -23,10 +23,10 @@ notify_when_signed = switch,false,tag=已签到也通知,desc=关（默认）：
 
 [Script]
 # 1. 浏览网站时按需捕获 Cookie（request 阶段触发；已有可用 Cookie 时不会覆盖）
-request if ${url} ~= /^https:\/\/pinglian\.lol\/api\// then script("https://raw.githubusercontent.com/liuxianlake/zygz/main/loonplugin/pinglian/pinglian-cookie.js?v=20261231a", {${capture_mode}}) with tag="PANLIAN Cookie捕获", timeout=20
+request if ${url} ~= /^https:\/\/pinglian\.lol\/api\// then script("https://raw.githubusercontent.com/liuxianlake/zygz/main/loonplugin/pinglian/pinglian-cookie.js?v=20270101a", {${capture_mode}}) with tag="PANLIAN Cookie捕获", timeout=20
 # 2. 定时自动签到（查状态 → 提交签到 → 复核确认 → 推送通知）
 #    配置后测试或补签：点这条定时脚本的运行按钮手动运行即可，不再单设手动入口
-cron ${cron_expr} then script("https://raw.githubusercontent.com/liuxianlake/zygz/main/loonplugin/pinglian/pinglian-checkin.js?v=20261231a", {${notify}, ${notify_when_signed}}) with tag="PANLIAN自动签到", timeout=120
+cron ${cron_expr} then script("https://raw.githubusercontent.com/liuxianlake/zygz/main/loonplugin/pinglian/pinglian-checkin.js?v=20270101a", {${notify}, ${notify_when_signed}}) with tag="PANLIAN自动签到", timeout=120
 
 [Mitm]
 hostname = pinglian.lol

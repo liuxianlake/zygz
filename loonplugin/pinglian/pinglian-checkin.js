@@ -111,10 +111,71 @@ function requestJson(method, url, bodyObj, attempt, cb) {
       return cb(String(err), 0, null);
     }
     var code = resp && resp.status ? Number(resp.status) : 0;
+    // 网站若轮换会话 Cookie，立刻合并保存，后续请求与下次运行都用新值
+    var merged = mergeSetCookie(cookie, resp);
+    if (merged !== cookie) {
+      cookie = merged;
+      $persistentStore.write(cookie, COOKIE_KEY);
+      console.log("pinglian-checkin: 已保存网站轮换后的 Cookie（长度 " + cookie.length + "）");
+    }
     var json = null;
     try { json = JSON.parse(String(data || "")); } catch (e) { json = null; }
     cb("", code, json);
   });
+}
+
+
+/**
+ * 把响应 Set-Cookie 合并进现有 Cookie 串（网站可能轮换会话 Cookie，
+ * 浏览器会拿到新值，脚本若一直用旧值会被判失效）。只处理 name=value，
+ * 忽略 Path/Expires 等属性；空值视为删除该项。返回合并后的 Cookie 串。
+ */
+function mergeSetCookie(current, resp) {
+  var raw = null;
+  var headers = (resp && resp.headers) || {};
+  for (var k in headers) {
+    if (String(k).toLowerCase() === "set-cookie") { raw = headers[k]; break; }
+  }
+  if (!raw) return current;
+  var items = [];
+  if (Object.prototype.toString.call(raw) === "[object Array]") items = raw;
+  else items = [String(raw)];
+  var jar = {};
+  var order = [];
+  String(current || "").split(";").forEach(function (part) {
+    var i = part.indexOf("=");
+    if (i <= 0) return;
+    var name = part.slice(0, i).trim();
+    if (!name) return;
+    if (!(name in jar)) order.push(name);
+    jar[name] = part.slice(i + 1).trim();
+  });
+  var ATTRS = { path:1, domain:1, expires:1, "max-age":1, samesite:1, secure:1, httponly:1, partitioned:1 };
+  var changed = false;
+  items.forEach(function (item) {
+    var re = /(?:^|,)\s*([^=;,\s]+)=([^;]*)/g, m;
+    var first = true;
+    while ((m = re.exec(String(item))) !== null) {
+      var name = m[1].trim();
+      if (!first && ATTRS[name.toLowerCase()]) continue;
+      first = false;
+      if (ATTRS[name.toLowerCase()]) continue;
+      var value = m[2].trim();
+      if (value === "") {
+        if (name in jar) { delete jar[name]; changed = true; }
+      } else if (jar[name] !== value) {
+        if (!(name in jar)) order.push(name);
+        jar[name] = value;
+        changed = true;
+      }
+    }
+  });
+  if (!changed) return current;
+  var out = [];
+  order.forEach(function (name) {
+    if (name in jar) out.push(name + "=" + jar[name]);
+  });
+  return out.join("; ");
 }
 
 function quotaLine(data) {
