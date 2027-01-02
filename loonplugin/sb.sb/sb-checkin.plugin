@@ -6,7 +6,7 @@
 #!tag = 签到
 #!loon_version = 3.5.1(983)
 #!system = iOS,iPadOS
-#!date = 2026-12-31
+#!date = 2027-01-02
 #!type = normal
 
 [Argument]
@@ -32,7 +32,7 @@ request if ${url} ~= /^https?:\/\/([^\/]+\.)?(sb|linux)\.sb\// then script("http
 #    配置后测试或补签：点这条定时脚本的运行按钮手动运行即可，不再单设手动入口
 #    注意 timeout 给足 900 秒：Cap 的工作量证明在锁屏/后台会被 iOS 挂起，
 #    可能要几分钟才跑完，脚本会丢弃过期挑战后重新申请再算
-cron ${cron_expr} then script("https://raw.githubusercontent.com/liuxianlake/zygz/main/loonplugin/sb.sb/sb-checkin.js?v=20261231b", {${checkin_url}, ${checkin_method}, ${signin_message}, ${success_keyword}, ${notify}, ${cap_node}}) with tag="sb论坛自动签到", timeout=900
+cron ${cron_expr} then script("https://raw.githubusercontent.com/liuxianlake/zygz/main/loonplugin/sb.sb/sb-checkin.js?v=20270102a", {${checkin_url}, ${checkin_method}, ${signin_message}, ${success_keyword}, ${notify}, ${cap_node}}) with tag="sb论坛自动签到", timeout=900
 
 [Mitm]
 hostname = sb.sb, *.sb.sb, linux.sb, *.linux.sb

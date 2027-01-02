@@ -168,6 +168,20 @@
  *       挑战的轮次）；超时/连接中断等可能已到服务端的仍绝不原样
  *       重发、重新申请挑战；原样重试若回 already redeemed（误判
  *       兜底），同样走重新申请挑战流程。
+ *
+ * ── 2027-01-02 修订（★ 本次：Cap 探针新增 au/ck/ld 三字段，49→52）──
+ * 现象：自动与手动运行均失败；手动日志显示挑战参数正常，但构造载荷时
+ *       报「seal 探针字段数对不上（52）」，脚本按规矩停下未发载荷。
+ * 根因：capjs.net 已部署 capjs-core 0.1.31（2026-12-31 发布），
+ *       SHAPE.p 探针在 tm 后新增 au（音频样本是否被改）、ck（时钟
+ *       读数是否被量化）、ld（锁定模式）三字段，其余封装不变。
+ * 对策：探针字段表新增 52 字段版（48/49 版保留兼容），探针数据补
+ *       au=[0,0]、ck=0、ld=false（正常浏览器取值，均非拦截项）。
+ *       离线已用上游最新代码生成挑战跑通服务端校验 20/20，并用
+ *       capjs.net 真实公开挑战样本验证可解析打包（未兑换）。
+ * 附带：当日 sb.sb 与 capjs.net 均偶发 TLS certificate verify
+ *       failed（证书本身有效，疑似出口链路问题），脚本既有重试可
+ *       覆盖，连续失败时手动再运行一次即可。
  */
 
 var COOKIE_KEY = "sb_forum_cookie";
@@ -923,6 +937,11 @@ function capBuildD(ua) {
       // tm = 各探针耗时记录（2026-12-29 新增字段）；空数组表示无超时/报错项，
       // 服务端只拿它做报告，不参与放行判定。旧版形状没有这个键，会被忽略。
       tm: [],
+      // 2027-01-02 新增三字段：au 音频样本是否被改 [0,0]=原样；
+      // ck 时钟读数是否被量化到 16.667ms，0=精确；ld 锁定模式（WebGL/音频/FileReader 全关），false=未开启。
+      au: [0, 0],
+      ck: 0,
+      ld: false,
       sg: {
         mathRandom: { s: 0, v: [0.5731, 0.2958] },
         nodeProcess: { s: 0, v: false },
@@ -1096,7 +1115,7 @@ function capEncryptLayout(ly, text) {
 
 // 顶层字段顺序与 Cap 服务端 SHAPE 一致（位置数组的原始下标）
 var CAP_TOP_KEYS_V2 = ["v", "el", "vp", "ag", "ia", "ce", "lw", "is", "wa", "p", "hp", "bh"];
-// 探针字段顺序：48 字段版（2026-12-28）与加 tm 的 49 字段版（2026-12-29）
+// 探针字段顺序：48 字段版（2026-12-28）、加 tm 的 49 字段版（2026-12-29）、52 字段版（2027-01-02）
 var CAP_PROBE_KEYS_48 = ["ua", "productSub", "webdriver", "oscpu", "deviceMemory",
   "uaDataPresent", "pdfViewerEnabled", "outerWH", "isExtended", "fontWidths",
   "maxTouchPoints", "juggler", "evalLen", "langs", "activeText", "lies", "cv", "dr",
@@ -1104,6 +1123,8 @@ var CAP_PROBE_KEYS_48 = ["ua", "productSub", "webdriver", "oscpu", "deviceMemory
   "voices", "lc", "nl", "mc", "kbd", "uaData", "plugins", "engine", "screen",
   "stealth", "glsh", "tamper", "mainNav", "workerNav", "sg", "hev", "gpu"];
 var CAP_PROBE_KEYS_49 = CAP_PROBE_KEYS_48.slice(0, 36).concat(["tm"], CAP_PROBE_KEYS_48.slice(36));
+// 52 字段版（2027-01-02，capjs-core 0.1.31）：tm 后再加 au/ck/ld
+var CAP_PROBE_KEYS_52 = CAP_PROBE_KEYS_48.slice(0, 36).concat(["tm", "au", "ck", "ld"], CAP_PROBE_KEYS_48.slice(36));
 // signal 字段顺序与服务端 SHAPE.p.sg 一致
 var CAP_SIGNAL_KEYS = ["attackGlobals", "automationMarkers", "createElementOverride",
   "cssTrigonometry", "deviceMemory", "eventIsTrusted", "fontList", "frameWebdriver",
@@ -1138,7 +1159,8 @@ function capParseSealLayout(script) {
   if (table[0].length !== CAP_TOP_KEYS_V2.length) {
     return { error: "seal 顶层字段数对不上（" + table[0].length + "），Cap 协议可能又更新了" };
   }
-  var probeKeys = table[1].length === CAP_PROBE_KEYS_49.length ? CAP_PROBE_KEYS_49 :
+  var probeKeys = table[1].length === CAP_PROBE_KEYS_52.length ? CAP_PROBE_KEYS_52 :
+    table[1].length === CAP_PROBE_KEYS_49.length ? CAP_PROBE_KEYS_49 :
     table[1].length === CAP_PROBE_KEYS_48.length ? CAP_PROBE_KEYS_48 : null;
   if (!probeKeys) {
     return { error: "seal 探针字段数对不上（" + table[1].length + "），Cap 协议可能又更新了" };
